@@ -41,6 +41,7 @@ from hindsight_api.engine.audit import (
 )
 from hindsight_api.engine.document_history import DocumentHistoryResponse
 from hindsight_api.engine.llm_trace import LLMCallType, LLMRequestListResponse, LLMRequestStatsResponse
+from hindsight_api.engine.memory_relations import MemoryRelationsRequest, MemoryRelationsResponse
 from hindsight_api.extensions import AuthenticationError, PrecheckContext, PrecheckOperation
 
 
@@ -4964,6 +4965,39 @@ def _register_routes(app: FastAPI):
             raise
         except Exception as e:
             raise _internal_error(e, f"/v1/default/banks/{bank_id}/graph")
+
+    @app.post(
+        "/v1/default/banks/{bank_id}/memories/relations",
+        response_model=MemoryRelationsResponse,
+        summary="Read bounded memory relations",
+        description="Read native directed edges between requested live memory IDs and their direct entity memberships. Both endpoints must pass bank and tag authorization. Cursor pages edges; memberships cover all authorized requested IDs.",
+        operation_id="get_memory_relations",
+        tags=["Memory"],
+        responses=_BANK_NOT_FOUND_RESPONSES,
+    )
+    async def api_memory_relations(
+        http_request: Request,
+        bank_id: str,
+        request: MemoryRelationsRequest,
+        request_context: RequestContext = Depends(get_request_context),
+    ):
+        try:
+            return await run_task_cancellable_on_disconnect(
+                http_request,
+                app.state.memory.get_memory_relations(bank_id, request, request_context=request_context),
+                operation="memory_relations",
+                bank_id=bank_id,
+            )
+        except OperationValidationError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.reason)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except NotImplementedError as e:
+            raise HTTPException(status_code=501, detail=str(e))
+        except (AuthenticationError, HTTPException):
+            raise
+        except Exception as e:
+            raise _internal_error(e, f"/v1/default/banks/{bank_id}/memories/relations")
 
     @app.get(
         "/v1/default/banks/{bank_id}/memories/list",

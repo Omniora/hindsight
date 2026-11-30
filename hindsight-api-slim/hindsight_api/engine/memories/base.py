@@ -3617,7 +3617,9 @@ class MemoriesExtension(Extension, ABC):
         #
         # Set in full on every patched memory, mirroring Postgres's `SET metadata = $4`: a document
         # whose metadata was cleared must clear on its survivors too, which an absent key would not do.
-        new_tags_by_unit = {m.unit_id: final_tags(m.tags) for m in units}
+        from ..retain.map_label_policy import retain_labels_for_type
+
+        new_tags_by_unit = {m.unit_id: retain_labels_for_type(m.fact_type, final_tags(m.tags)) for m in units}
         new_metadata = drop_null_values(metadata or {})
         # Only memories whose labels actually differ: a patch moves `updated_at`, the "this
         # fact was edited" signal consolidation discards an in-flight batch on (#5614), so a

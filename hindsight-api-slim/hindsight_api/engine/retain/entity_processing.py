@@ -8,6 +8,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from .map_label_policy import is_map_label
 from .types import EntityResolutionResult, ProcessedFact, UserEntities
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,10 @@ def _prepare_facts_for_entity_processing(
                 # happened to agree on the spelling.
                 existing["resolve"] = existing["resolve"] and user_resolve
 
+        # Caller-supplied entities are merged after extraction, so enforce the
+        # same experience policy at this boundary as well.
+        if fact.fact_type == "experience":
+            llm_entities = [entity for entity in llm_entities if not is_map_label(entity["text"])]
         entities_per_fact.append(llm_entities)
 
     return PreparedFactEntities(fact_texts, fact_dates, entities_per_fact)

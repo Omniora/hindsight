@@ -497,6 +497,7 @@ from . import (
 from . import timing as _timing
 from .embedding_coalescer import CoalescingEmbedder
 from .entity_labels import label_tag_keys
+from .map_label_policy import retain_labels_for_type
 from .memory_budget import PRODUCER_WAITING, RetainMemoryBudget, estimate_chunk_bytes
 from .types import (
     CausalRelation,
@@ -1398,6 +1399,12 @@ async def _extract_and_embed(
     if fact_type_override:
         for fact in extracted_facts:
             fact.fact_type = fact_type_override
+
+    # Apply the final type, after label-to-tag projection, before embedding/storage.
+    # This path is shared by ordinary, batch, chunk and delta extraction.
+    for fact in extracted_facts:
+        fact.tags = retain_labels_for_type(fact.fact_type, fact.tags)
+        fact.entities = retain_labels_for_type(fact.fact_type, fact.entities)
 
     step_start = time.perf_counter()
     augmented_texts = embedding_processing.augment_texts_with_dates(extracted_facts, format_date_fn)

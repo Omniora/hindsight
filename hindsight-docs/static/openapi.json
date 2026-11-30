@@ -8473,6 +8473,78 @@
           }
         }
       }
+    },
+    "/v1/default/banks/{bank_id}/memories/relations": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Read bounded memory relations",
+        "description": "Read native directed edges between requested live memory IDs and their direct entity memberships. Both endpoints must pass bank and tag authorization. Cursor pages edges; memberships cover all authorized requested IDs.",
+        "operationId": "get_memory_relations",
+        "parameters": [
+          {
+            "name": "bank_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bank Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryRelationsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRelationsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The bank does not exist."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -20537,6 +20609,242 @@
         ],
         "title": "WebhookResponse",
         "description": "Response model for a webhook."
+      },
+      "MemoryRelationsRequest": {
+        "properties": {
+          "memory_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Memory Ids"
+          },
+          "target_memory_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 1000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Memory Ids"
+          },
+          "link_types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "semantic",
+                "temporal",
+                "caused_by",
+                "causes"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Link Types"
+          },
+          "fact_types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "world",
+                "experience"
+              ]
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Fact Types"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "tags_match": {
+            "type": "string",
+            "enum": [
+              "all_strict",
+              "any_strict"
+            ],
+            "title": "Tags Match",
+            "default": "all_strict"
+          },
+          "include_entities": {
+            "type": "boolean",
+            "title": "Include Entities",
+            "default": true
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 500
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "memory_ids"
+        ],
+        "title": "MemoryRelationsRequest"
+      },
+      "MemoryRelationsResponse": {
+        "properties": {
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryRelation"
+            },
+            "type": "array",
+            "title": "Relations"
+          },
+          "memory_entities": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryEntityMembership"
+            },
+            "type": "array",
+            "title": "Memory Entities"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relations",
+          "memory_entities",
+          "has_more",
+          "next_cursor"
+        ],
+        "title": "MemoryRelationsResponse"
+      },
+      "MemoryRelation": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Target Id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "semantic",
+              "temporal",
+              "caused_by",
+              "causes"
+            ],
+            "title": "Type"
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_id",
+          "target_id",
+          "type",
+          "weight"
+        ],
+        "title": "MemoryRelation"
+      },
+      "MemoryEntityMembership": {
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Memory Id"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/RelationEntity"
+            },
+            "type": "array",
+            "title": "Entities"
+          }
+        },
+        "type": "object",
+        "required": [
+          "memory_id",
+          "entities"
+        ],
+        "title": "MemoryEntityMembership"
+      },
+      "RelationEntity": {
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "canonical_name": {
+            "type": "string",
+            "title": "Canonical Name"
+          },
+          "entity_kind": {
+            "type": "string",
+            "title": "Entity Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_id",
+          "canonical_name",
+          "entity_kind"
+        ],
+        "title": "RelationEntity"
       }
     }
   }

@@ -306,7 +306,9 @@ async def relabel_document_memories(
         bank_id,
         document_id,
     )
-    new_tags_by_id = {row["id"]: final_tags(row["tags"]) for row in prior}
+    from ...retain.map_label_policy import retain_labels_for_type
+
+    new_tags_by_id = {row["id"]: retain_labels_for_type(row["fact_type"], final_tags(row["tags"])) for row in prior}
     # The comparison is against what the unit ends with.
     rescoped_ids = [
         row["id"]
@@ -365,20 +367,30 @@ async def relabel_document_memories(
     # empty NOT IN (matching no row on Oracle) out of the statement.
     read_chunks = _chunks([row["id"] for row in prior])
     unread = " ".join(f"AND id != ALL(${6 + i}::uuid[])" for i in range(len(read_chunks)))
-    result = await conn.execute(
-        f"""
-        UPDATE {fq_table("memory_units")}
-        SET tags = $3, metadata = $4, observation_scopes = $5, updated_at = NOW()
-        WHERE bank_id = $1 AND document_id = $2 {unread}
-        """,
-        bank_id,
-        document_id,
-        tags or [],
-        metadata_json,
-        scopes_json,
-        *read_chunks,
+    document_tags = tags or []
+    experience_tags = retain_labels_for_type("experience", document_tags)
+    # The unread fallback must also respect the final type; otherwise a racing
+    # insert could reintroduce a document-level map label into an AI experience.
+    tag_updates = (
+        [("", document_tags)]
+        if experience_tags == document_tags
+        else [("AND fact_type <> 'experience'", document_tags), ("AND fact_type = 'experience'", experience_tags)]
     )
-    updated += int(result.split()[-1])
+    for type_filter, final in tag_updates:
+        result = await conn.execute(
+            f"""
+            UPDATE {fq_table("memory_units")}
+            SET tags = $3, metadata = $4, observation_scopes = $5, updated_at = NOW()
+            WHERE bank_id = $1 AND document_id = $2 {unread} {type_filter}
+            """,
+            bank_id,
+            document_id,
+            final,
+            metadata_json,
+            scopes_json,
+            *read_chunks,
+        )
+        updated += int(result.split()[-1])
     return RelabelResult(updated=updated, rescoped_unit_ids=[str(uid) for uid in rescoped_ids])
 
 

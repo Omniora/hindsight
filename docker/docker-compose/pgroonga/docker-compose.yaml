@@ -69,7 +69,7 @@ services:
     environment:
       # LLM Configuration
       HINDSIGHT_API_LLM_PROVIDER: deepseek
-      HINDSIGHT_API_LLM_API_KEY: 
+      HINDSIGHT_API_LLM_API_KEY: sk-6c1d4056644a4d68b96b25d8de3ed241
       HINDSIGHT_API_LLM_MODEL: deepseek-v4-flash
 
       # Database Configuration
@@ -97,7 +97,7 @@ services:
       HINDSIGHT_API_RERANKER_LOCAL_MODEL: /models/mmarco-mMiniLMv2-L12-H384-v1
 
       HINDSIGHT_API_LLM_EXTRA_BODY: '{"thinking":{"type":"disabled"}}'
-
+      HINDSIGHT_API_ENABLE_OBSERVATIONS: true
     volumes:
       - /Users/sujunxi/docker-data/hindsight/models:/models:ro
 

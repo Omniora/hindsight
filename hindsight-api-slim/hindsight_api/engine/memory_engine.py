@@ -13256,6 +13256,25 @@ class MemoryEngine(MemoryEngineInterface):
         # connection is back in the pool, so health checks and other requests keep going.
         return await asyncio.to_thread(_assemble_graph_data, units, links, unit_entities, total_count, limit)
 
+    async def get_memory_relations(self, bank_id: str, request, *, request_context: "RequestContext"):
+        """Read direct live relations without the visualization graph's global edge cap."""
+        from .db.ops_postgresql import PostgreSQLOps
+        from .memories import get_memories
+        from .memories.pg.relations import query_relations
+        from .memories.postgres import PostgresMemories
+        from .schema import fq_store_table
+
+        await self._authenticate_tenant(request_context)
+        tag_scope = await self._authorize_bank_read(bank_id, BankReadOperation.GET_GRAPH_DATA, request_context)
+        await self._require_bank_exists(bank_id)
+        backend = await self._get_backend()
+        if type(get_memories()) is not PostgresMemories or not isinstance(backend.ops, PostgreSQLOps):
+            raise NotImplementedError("memory relations require the PostgreSQL memories store")
+        async with acquire_with_retry(backend) as conn:
+            return await query_relations(
+                conn=conn, fq_table=fq_store_table, bank_id=bank_id, request=request, tag_groups=tag_scope
+            )
+
     # Prompt-affecting settings overridable per dry-run extraction call.
     _EXTRACTION_OVERRIDE_FIELDS = frozenset(
         {
