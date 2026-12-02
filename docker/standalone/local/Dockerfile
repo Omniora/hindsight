@@ -23,11 +23,15 @@
 
 ARG PRELOAD_ML_MODELS=true
 ARG INCLUDE_LOCAL_MODELS=true
+# Keep the build tool stable across all Python stages.
+ARG UV_VERSION=0.13.10
 
 # =============================================================================
 # Stage: API Builder
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS api-builder
+
+ARG UV_VERSION
 
 ARG INCLUDE_LOCAL_MODELS
 
@@ -44,7 +48,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv
+    && pip install --no-cache-dir "uv==${UV_VERSION}"
 
 # Copy the workspace lock and member metadata before source code so dependency
 # installation stays cacheable while matching the versions tested in CI.
@@ -104,26 +108,21 @@ RUN npm ci --ignore-scripts -w @vectorize-io/hindsight-client \
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:node-24-slim AS cp-builder
 
-# Create directory structure matching the monorepo layout
-# This is required because build:standalone script expects .next/standalone/memory-poc/hindsight-control-plane
+# Install from the original monorepo lock instead of resolving fresh versions.
+# Preserve the workspace layout so Next.js can trace the local SDK and native packages.
+WORKDIR /app/memory-poc
+COPY package.json package-lock.json ./
+COPY hindsight-control-plane/package.json ./hindsight-control-plane/
+COPY hindsight-clients/typescript/package.json ./hindsight-clients/typescript/
+COPY hindsight-docs/package.json ./hindsight-docs/
+COPY hindsight-all-npm/package.json ./hindsight-all-npm/
+RUN npm ci --ignore-scripts --include=optional -w @vectorize-io/hindsight-control-plane -w @vectorize-io/hindsight-client \
+    && npm ls next -w @vectorize-io/hindsight-control-plane \
+    && node -e 'require("lightningcss"); require("@tailwindcss/oxide")'
+
+COPY hindsight-control-plane/ ./hindsight-control-plane/
+COPY --from=sdk-builder /app/hindsight-clients/typescript/dist ./hindsight-clients/typescript/dist
 WORKDIR /app/memory-poc/hindsight-control-plane
-
-# Install Control Plane dependencies
-# Only copy package.json (not package-lock.json) to ensure npm installs
-# correct platform-specific native bindings for lightningcss/tailwindcss
-COPY hindsight-control-plane/package.json ./
-# Remove the file: dependency on SDK (we'll copy it directly later)
-RUN sed -i '/"@vectorize-io\/hindsight-client":/d' package.json \
-    && npm install
-
-# Copy Control Plane source (excluding node_modules via .dockerignore)
-COPY hindsight-control-plane/ ./
-# Remove package-lock.json to avoid conflicts with installed native bindings
-# Also remove the file: dependency from package.json (restored by COPY above)
-RUN rm -f package-lock.json && sed -i '/"@vectorize-io\/hindsight-client":/d' package.json
-
-# Copy built SDK directly into node_modules (more reliable than npm link in Docker)
-COPY --from=sdk-builder /app/hindsight-clients/typescript ./node_modules/@vectorize-io/hindsight-client
 
 # Accept base path as build argument for reverse proxy deployments
 # Usage: docker build --build-arg NEXT_PUBLIC_BASE_PATH=/hindsight ...
@@ -133,30 +132,29 @@ ARG NEXT_PUBLIC_BASE_PATH=""
 # (The build:standalone script expects a specific path structure that differs in Docker)
 RUN npm exec -- next build
 
-# Create standalone directory structure manually
-# Note: Must exclude node_modules from find to avoid wrong server.js from next/dist/experimental/testmode/
-# Note: Must explicitly copy .next since glob * doesn't match hidden directories
-# Note: Use find -print -quit instead of find | head | xargs. A SHELL with pipefail
-# would fail this layer on SIGPIPE when head exits before find finishes walking the tree.
+# Preserve the traced workspace tree (including nested node_modules and symlinks).
+# The runtime still starts /app/control-plane/server.js; a small launcher delegates
+# to the actual Next standalone server when it lives in a nested workspace.
 RUN STANDALONE_ROOT=$(dirname "$(find .next/standalone -path '*/node_modules' -prune -o -name 'server.js' -print -quit)") && \
+    test -f "$STANDALONE_ROOT/server.js" && \
     mkdir -p standalone && \
-    cp -r "$STANDALONE_ROOT"/* standalone/ && \
-    cp -r "$STANDALONE_ROOT"/.next standalone/.next && \
-    # Copy node_modules if separate from app dir (monorepo structure)
-    if [ -d ".next/standalone/node_modules" ] && [ "$STANDALONE_ROOT" != ".next/standalone" ]; then \
-      cp -r .next/standalone/node_modules standalone/node_modules; \
+    cp -a .next/standalone/. standalone/ && \
+    RELATIVE_ROOT=${STANDALONE_ROOT#".next/standalone"} && \
+    TARGET="standalone${RELATIVE_ROOT}" && \
+    mkdir -p "$TARGET/.next" "$TARGET/public" && \
+    cp -r .next/static "$TARGET/.next/" && \
+    cp -r public/. "$TARGET/public/" && \
+    if [ -n "$RELATIVE_ROOT" ]; then \
+      printf 'require(".%s/server.js");\n' "$RELATIVE_ROOT" > standalone/server.js; \
     fi && \
-    cp -r .next/static standalone/.next/static && \
-    mkdir -p standalone/public && \
-    cp -r public/* standalone/public/ 2>/dev/null || true && \
-    # Verify required files exist
-    test -f standalone/server.js || (echo "ERROR: server.js missing!" && exit 1) && \
-    test -f standalone/.next/BUILD_ID || (echo "ERROR: BUILD_ID missing!" && exit 1)
+    test -f standalone/server.js && test -f "$TARGET/.next/BUILD_ID"
 
 # =============================================================================
 # Stage: Final Image - API Only
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS api-only
+
+ARG UV_VERSION
 
 WORKDIR /app
 
@@ -178,7 +176,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     libossp-uuid16 \
     && (apt-get install -y --no-install-recommends libicu72 2>/dev/null || apt-get install -y --no-install-recommends libicu74 2>/dev/null || apt-get install -y --no-install-recommends libicu76 2>/dev/null || true) \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv \
+    && pip install --no-cache-dir "uv==${UV_VERSION}" \
     && pip uninstall --yes setuptools wheel
 
 RUN useradd -m -s /bin/bash hindsight
@@ -264,8 +262,6 @@ COPY --from=sdk-builder /app/hindsight-clients/typescript /app/sdk
 # Copy Control Plane standalone build
 WORKDIR /app/control-plane
 COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/standalone ./
-COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/.next/static ./.next/static
-COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/public ./public
 
 WORKDIR /app
 
@@ -309,6 +305,8 @@ CMD ["/app/start-all.sh"]
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS standalone
 
+ARG UV_VERSION
+
 WORKDIR /app
 
 # Install uv and system dependencies. Node arrives separately, below.
@@ -330,7 +328,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     libossp-uuid16 \
     && (apt-get install -y --no-install-recommends libicu72 2>/dev/null || apt-get install -y --no-install-recommends libicu74 2>/dev/null || apt-get install -y --no-install-recommends libicu76 2>/dev/null || true) \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv \
+    && pip install --no-cache-dir "uv==${UV_VERSION}" \
     && pip uninstall --yes setuptools wheel
 
 # This is a Python base image, but it also runs the control plane - a pre-built
@@ -364,8 +362,6 @@ COPY --chown=hindsight:hindsight --from=sdk-builder /app/hindsight-clients/types
 # Copy Control Plane standalone build
 WORKDIR /app/control-plane
 COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/standalone ./
-COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/.next/static ./.next/static
-COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/public ./public
 
 WORKDIR /app
 
