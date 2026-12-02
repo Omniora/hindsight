@@ -25,6 +25,8 @@ ARG PRELOAD_ML_MODELS=true
 ARG INCLUDE_LOCAL_MODELS=true
 # Keep the build tool stable across all Python stages.
 ARG UV_VERSION=0.13.10
+# Use mainland-China package mirrors by default; disable for upstream sources.
+ARG USE_CN_MIRRORS=true
 
 # =============================================================================
 # Stage: API Builder
@@ -32,6 +34,7 @@ ARG UV_VERSION=0.13.10
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS api-builder
 
 ARG UV_VERSION
+ARG USE_CN_MIRRORS
 
 ARG INCLUDE_LOCAL_MODELS
 
@@ -41,7 +44,13 @@ WORKDIR /app
 # ca-certificates is listed explicitly: with --no-install-recommends it no longer
 # arrives as a recommend of curl, and TLS for curl/pip must not depend on that.
 # HTTPS avoids proxy connection resets while fetching signed repository metadata.
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        sed -i -e 's|http://deb.debian.org|https://mirrors.aliyun.com|g' \
+               -e 's|https://deb.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+        && export PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple; \
+    else \
+        sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+    fi \
     && apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
     gcc \
     g++ \
@@ -62,6 +71,15 @@ COPY hindsight-dev/pyproject.toml ./hindsight-dev/
 COPY hindsight-clients/python/pyproject.toml ./hindsight-clients/python/
 COPY hindsight-embed/pyproject.toml ./hindsight-embed/
 RUN ln -s api hindsight-api-slim
+# uv locks registry and artifact URLs. Use equivalent mirror URLs in this
+# build's copy only, retaining every pinned version and artifact SHA256.
+# Keep the explicit PyTorch CPU index identity; only mirror its wheel URLs.
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        sed -i -e 's|https://pypi.org/simple|https://mirrors.aliyun.com/pypi/simple|g' \
+               -e 's|https://files.pythonhosted.org/packages/|https://mirrors.aliyun.com/pypi/packages/|g' \
+               -e 's|https://download-r2.pytorch.org/whl/|https://mirrors.aliyun.com/pytorch-wheels/|g' \
+               -e 's|https://download.pytorch.org/whl/cpu/|https://mirrors.aliyun.com/pytorch-wheels/cpu/|g' uv.lock; \
+    fi
 
 # Sync dependencies using appropriate extras based on INCLUDE_LOCAL_MODELS
 # local-ml: torch, sentence-transformers, transformers, einops, flashrank (mlx is macOS arm64 only)
@@ -69,7 +87,10 @@ RUN ln -s api hindsight-api-slim
 # ONNX Runtime embeddings are intentionally not bundled into the official
 # standalone image; install the local-onnx extra in custom images when needed.
 ENV UV_PROJECT_ENVIRONMENT=/app/api/.venv
-RUN if [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple; \
+    fi; \
+    if [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
         uv sync --locked --package hindsight-api-slim --no-install-package hindsight-api-slim --extra local-ml --extra embedded-db; \
     else \
         uv sync --locked --package hindsight-api-slim --no-install-package hindsight-api-slim --extra embedded-db; \
@@ -81,7 +102,10 @@ COPY hindsight-api-slim/hindsight_api ./hindsight_api
 
 # Install the local package from the same validated lock after source is present.
 WORKDIR /app
-RUN if [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple; \
+    fi; \
+    if [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
         uv sync --locked --package hindsight-api-slim --extra local-ml --extra embedded-db; \
     else \
         uv sync --locked --package hindsight-api-slim --extra embedded-db; \
@@ -93,6 +117,8 @@ RUN if [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:node-24-slim AS sdk-builder
 
+ARG USE_CN_MIRRORS
+
 WORKDIR /app
 
 # Copy root package files for npm workspaces
@@ -100,13 +126,18 @@ COPY package.json package-lock.json ./
 COPY hindsight-clients/typescript/ ./hindsight-clients/typescript/
 
 # Install and build SDK using workspace (--ignore-scripts skips git hooks setup)
-RUN npm ci --ignore-scripts -w @vectorize-io/hindsight-client \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com NPM_CONFIG_REPLACE_REGISTRY_HOST=npmjs; \
+    fi; \
+    npm ci --ignore-scripts -w @vectorize-io/hindsight-client \
     && npm run build -w @vectorize-io/hindsight-client
 
 # =============================================================================
 # Stage: Control Plane Builder
 # =============================================================================
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:node-24-slim AS cp-builder
+
+ARG USE_CN_MIRRORS
 
 # Install from the original monorepo lock instead of resolving fresh versions.
 # Preserve the workspace layout so Next.js can trace the local SDK and native packages.
@@ -116,7 +147,10 @@ COPY hindsight-control-plane/package.json ./hindsight-control-plane/
 COPY hindsight-clients/typescript/package.json ./hindsight-clients/typescript/
 COPY hindsight-docs/package.json ./hindsight-docs/
 COPY hindsight-all-npm/package.json ./hindsight-all-npm/
-RUN npm ci --ignore-scripts --include=optional -w @vectorize-io/hindsight-control-plane -w @vectorize-io/hindsight-client \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com NPM_CONFIG_REPLACE_REGISTRY_HOST=npmjs; \
+    fi; \
+    npm ci --ignore-scripts --include=optional -w @vectorize-io/hindsight-control-plane -w @vectorize-io/hindsight-client \
     && npm ls next -w @vectorize-io/hindsight-control-plane \
     && node -e 'require("lightningcss"); require("@tailwindcss/oxide")'
 
@@ -155,6 +189,7 @@ RUN STANDALONE_ROOT=$(dirname "$(find .next/standalone -path '*/node_modules' -p
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS api-only
 
 ARG UV_VERSION
+ARG USE_CN_MIRRORS
 
 WORKDIR /app
 
@@ -167,7 +202,13 @@ WORKDIR /app
 # 3.5.7 available (#3906). The tradeoff is deliberate: two builds of the same
 # commit can now resolve different package versions.
 # HTTPS avoids proxy connection resets while fetching signed repository metadata.
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        sed -i -e 's|http://deb.debian.org|https://mirrors.aliyun.com|g' \
+               -e 's|https://deb.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+        && export PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple; \
+    else \
+        sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+    fi \
     && apt-get -o Acquire::Retries=3 update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     procps \
@@ -254,6 +295,8 @@ CMD ["/app/start-all.sh"]
 # =============================================================================
 FROM node:24-alpine AS cp-only
 
+ARG USE_CN_MIRRORS
+
 WORKDIR /app
 
 # Copy built SDK
@@ -286,7 +329,11 @@ RUN chmod +x /app/start-all.sh
 # The `[ -e ]` guard is deliberate: a bare `rm -rf` on a path a future base
 # image no longer uses succeeds silently and npm quietly ships again. Fail the
 # build instead, so the path assumption has to be revisited on a base bump.
-RUN apk upgrade --no-cache && apk add --no-cache bash \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        sed -i -e 's|http://dl-cdn.alpinelinux.org/alpine|https://mirrors.aliyun.com/alpine|g' \
+               -e 's|https://dl-cdn.alpinelinux.org/alpine|https://mirrors.aliyun.com/alpine|g' /etc/apk/repositories; \
+    fi \
+    && apk upgrade --no-cache && apk add --no-cache bash \
     && [ -e /usr/local/lib/node_modules/npm ] \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
     && ! command -v npm
@@ -306,6 +353,7 @@ CMD ["/app/start-all.sh"]
 FROM crpi-evd17fzjlmaay0pd.cn-beijing.personal.cr.aliyuncs.com/lumos_diary/hindsight:python-3.11-slim AS standalone
 
 ARG UV_VERSION
+ARG USE_CN_MIRRORS
 
 WORKDIR /app
 
@@ -319,7 +367,13 @@ WORKDIR /app
 # 3.5.7 available (#3906). The tradeoff is deliberate: two builds of the same
 # commit can now resolve different package versions.
 # HTTPS avoids proxy connection resets while fetching signed repository metadata.
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+RUN if [ "$USE_CN_MIRRORS" = "true" ]; then \
+        sed -i -e 's|http://deb.debian.org|https://mirrors.aliyun.com|g' \
+               -e 's|https://deb.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+        && export PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple; \
+    else \
+        sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+    fi \
     && apt-get -o Acquire::Retries=3 update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     procps \
