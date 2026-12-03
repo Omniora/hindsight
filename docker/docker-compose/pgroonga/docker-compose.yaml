@@ -69,7 +69,7 @@ services:
     environment:
       # LLM Configuration
       HINDSIGHT_API_LLM_PROVIDER: deepseek
-      HINDSIGHT_API_LLM_API_KEY: sk-6c1d4056644a4d68b96b25d8de3ed241
+      HINDSIGHT_API_LLM_API_KEY: 
       HINDSIGHT_API_LLM_MODEL: deepseek-v4-flash
 
       # Database Configuration
