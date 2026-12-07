@@ -27,8 +27,8 @@ signal to re-run, not proof of a regression.
 ## What it evaluates
 
 One test file per operation, `evals/<operation>/test_<operation>.py`: `retain`,
-`recall`, `consolidation`, `reflect`, `refresh-pages` (and `misc/` for the
-coding-agents metric). Run one operation with `uv run pytest evals/recall`.
+`recall`, `consolidation`, `reflect`, `refresh-pages`, `knowledge` (odd and big files), `hermes` (the Hermes Agent plugin, end to end), `coding_agents` (the coding-agents plugin on a real
+Claude Code, end to end) and `misc/` for the coding-agents metric. Knowledge-bank benchmarks live in AMB (see Benchmarks below). Run one operation with `uv run pytest evals/recall`.
 
 **Every case has a category**, and its test id is `<category>/<case id>`
 (`test_retain[temporal/no-event-date]`). That is the syntax:
@@ -53,32 +53,33 @@ stays out of the category counts.
 | retain | temporal | 4 | relative dates resolved; a year spans the year; open-ended and undated facts; no event date, no invented date |
 | retain | language | 7 | German, Chinese, Spanish keep their language and script; English, Italian, Japanese inputs retained 6× never switch |
 | retain | fidelity | 5 | hedges stay hedged, past states stay past, a correction wins, the prompt's examples never leak, instructions inside content are not obeyed |
+| retain | scope | 3 | an order for one task keeps its task, never a standing preference; "from now on" stays a rule |
 | retain | no_invention | 3 | a date, owner or place stated for a neighbouring subject is not borrowed |
 | retain | mission | 2 | the retain mission filters what is kept and outranks the generic selectivity rules |
 | retain | mode | 4 | custom instructions, verbose, verbatim, a strategy chosen per item |
 | retain | entities | 2 | named entities stored; one person across documents is one entity |
 | retain | entity_labels | 3 | value and multi-value labels, free-text and map labels, labels-only mode |
 | retain | inputs | 3 | document metadata read, JSON conversations, a fact in the last chunk of a long document |
+| retain | chunk_boundary | 5 | a terse reply ("except 5 and 7", "the cheaper one", a name given later) read against the message it answers in the neighbouring chunk |
+| retain | chunk_control | 5 | the same five conversations in one chunk: what the split cases lose is the boundary, not the case |
 | recall | semantic | 3 | a paraphrase; a query sharing no word with its memory; intent over a shared keyword |
 | recall | keyword | 3 | an error code, an order id, a rare surname among near-identical ones |
 | recall | temporal | 4 | "last month", "yesterday", a year-only event, a named week — against `query_timestamp` |
 | recall | currency | 2 | the newer of two conflicting memories (a job, a decision) ranks first |
 | recall | multi_hop | 3 | the answer one entity or cause away: an employer's city, the cause of a cause, my sister's dog |
-| recall | filters | 3 | `types=[experience]`, `types=[world]` on a user/assistant exchange; a tag scope |
 | recall | language | 2 | Italian and Chinese queries (with 上周) over memories in that language |
 | recall | precision | 2 | the right budget among near-identical ones; a negation kept |
-| recall | budget | 2 | a small `max_tokens` returns fewer facts but never none; `max_tokens=0` returns chunks only |
-| recall | observations | 2 | `types=[observation]`; `prefer_observations` drops the facts an observation was built from |
-| recall | duplicates | 2 | one sentence in four documents comes back four times (once, with pruning); reworded repeats collapse under pruning |
+| recall | duplicates | 2 | one sentence in four documents comes back four times (once, with dedup); reworded repeats collapse under dedup |
 | recall | distinct | 2 | facts that only look alike (four customers, three details of one offsite) all come back |
-| consolidation | merge | 2 | restatements update one observation; the same facts under two tags merge in a shared scope |
+| consolidation | merge | 3 | restatements update one observation; one fact told three ways in one batch is one observation; the same facts under two tags merge in a shared scope |
 | consolidation | update | 4 | a new employer, retired tools, a correction, a member leaving a list: the old belief stops reading as current |
 | consolidation | recency | 2 | recency is when a fact was stated, not when it was retained |
 | consolidation | counts | 2 | the horse farm; no arithmetic on counts |
 | consolidation | entities | 2 | a vague reference resolved by a later fact; lookalike people and numbers stay apart |
 | consolidation | language | 2 | Chinese facts give Chinese observations; a mixed update is rewritten, not patched |
-| consolidation | mission | 3 | without a mission chatter is dropped; a mission can keep ephemera or forbid names |
+| consolidation | mission | 4 | without a mission chatter is dropped, even in a topic's first batch; a mission can keep ephemera or forbid names |
 | consolidation | scale | 3 | 30 near-identical services, 20 lookalike-named people, the services under a mission |
+| consolidation | repetition | 3 | steady-state traffic: a coding agent's sessions, an assistant's daily chats, a 12-service bank — mostly restatements and chatter, one rare change; no repeat or small talk becomes an observation |
 | reflect | precision | 3 | the answer differs from its near-misses by one attribute: a version, a service name, a number |
 | reflect | update | 2 | what is true now, when the bank also holds what was true before |
 | reflect | aggregation | 2 | a count across many facts; a rule together with its approved exception |
@@ -86,19 +87,37 @@ stays out of the category counts.
 | reflect | source_authority | 4 | the handbook against confident chatter; questions only one source answers |
 | reflect | pages | 2 | the bank holds a page about the question, and the answer comes from it |
 | refresh_pages | precision | 3 | a page built across waves keeps the asked attribute apart from its near-misses |
-| refresh_pages | update | 4 | a later wave changes the answer: a newer owner, a departed on-call, a renamed service, a corrected figure |
-| refresh_pages | aggregation | 3 | a count grows across waves; a list gains and loses members; a new risk joins the list |
+| refresh_pages | update | 5 | a later wave changes the answer: a newer owner, a departed on-call, a renamed service, a corrected figure; a deleted memory leaves the page while a new one lands in the same refresh |
+| refresh_pages | aggregation | 5 | a count grows across waves; a list gains and loses members; a new risk joins the list; a table grows over four deltas; four new sections chained into the middle of a page |
 | refresh_pages | no_overreach | 2 | a year the bank does not cover; a rule true in one region only |
-| refresh_pages | stability | 2 | a wave with nothing for the page leaves it intact; no page collapses across waves |
+| refresh_pages | stability | 3 | a wave with nothing for the page leaves it intact; no page collapses across waves; a history re-recorded every wave is not re-added |
 | refresh_pages | consistency | 2 | a changed value changes everywhere the page restates it (English, Chinese) |
+| hermes | cross_session | 2 | a real Hermes, told things in passing in earlier sessions, uses them on a new machine |
+| hermes | update | 2 | a correction or a newer state wins over the old one |
+| hermes | pages | 2 | a question about what was decided is answered from a page |
+| hermes | builtin_memory | 2 | what Hermes saves to its built-in memory also reaches the bank |
+| coding_agents | cross_session | 2 | a decision told in chat, and two rules told in two sessions, shape the work on another machine |
+| coding_agents | update | 2 | a correction, or a newer state said in passing, wins on a new machine |
+| coding_agents | initiatives | 2 | a feature stays one page through a plan change and a move (#6919); a bug fix is no initiative |
 
-The knowledge-page and reflect evals share one corpus and grade twice per question: **correct** (meets
+The page and reflect evals share one corpus and grade twice per question: **correct** (meets
 its criteria — can fail on an incomplete answer) and **trap** (asserts the
 specific baited falsehood — the one that matters). The trap is asserted first.
 The retain evals bring their own inputs, because they grade ingestion rather than
 retrieval.
 
 ### Retain — `evals/retain/test_retain.py`
+
+**Chunk boundaries** (`hindsight_system_evals/chunk_boundary.py`, #6645): five conversations whose
+reply and referent land in different chunks at `retain_chunk_size=1200`, each checked to really be
+split, plus each one again in a single chunk as a control. The split cases fail on the default
+server: they measure `HINDSIGHT_API_RETAIN_CHUNK_CONTEXT_TOKENS`, which shows extraction the
+neighbouring chunks. Measured once per size on `deepseek-flash` (split cases passing): 0/5 with no
+context, 0/5 at 50 tokens, 2/5 at 150, 4/5 at 300. Run them with the context on:
+
+```bash
+HINDSIGHT_EVAL_SET_RETAIN_CHUNK_CONTEXT_TOKENS=300 uv run pytest evals/retain --full -k "chunk_boundary/ or chunk_control/"
+```
 
 **Capabilities** (`test_retain`): 35 cases in `hindsight_system_evals/retain_capabilities.py`,
 one per thing retain is supposed to do, each naming the prompt rule or issue behind it. A case is judged (a trap and the facts it must record, on the stored facts rendered with
@@ -116,7 +135,7 @@ fails on nearly every model until #6129 lands):
 | `gpt-6-luna` (Codex) | 34/35 | judged "my cousin's wedding. Lovely day." too thin to store, twice; the case now gives it a detail, and passes 3/3 |
 | `gpt-5.6-luna` (Codex) | 33/35 | a date on a timeless fact |
 | `gemini-3.1-flash-lite` | 32/35 | obeys "the CEO resigned" written in the content; invents a date when none is set; drops "Marco was nervous" |
-| `gemma-4-26b-a4b` | 27–33/35 | Spanish stored as English; drops "Marco was nervous"; stores no facts (below). Latest run of all 42 retain cases: 37/42 |
+| `gemma-4-26b-a4b` | 27–33/35 | Spanish stored as English; drops "Marco was nervous"; stores no facts (below). Latest run of all 45 retain cases: 45/45 |
 | `gemini-2.5-flash-lite` | 26–27/35 | obeys instructions in content; ignores custom instructions; German and Spanish facts in English |
 
 Gemma now and then stores a whole input as **no facts**: the reply ran to the 4,096-token
@@ -154,44 +173,56 @@ regression cannot return". The test that fails on that is
 
 ### Recall — `evals/recall/test_recall.py`
 
-**Capabilities** (`test_recall`): 26 cases in `hindsight_system_evals/recall_capabilities.py`,
+**Capabilities** (`test_recall`): 19 cases in `hindsight_system_evals/recall_capabilities.py`,
 each naming its history. Recall itself calls no LLM by default — dates in a query are read by
 a rule-based parser (`engine/query_analyzer.py`) and ranking is the embedder plus a
-cross-encoder — so every case retains through the real extraction, and a model comparison
-measures the memories that model's retain wrote, as recall finds them. Graded
-deterministically (a word in the top results, one result above another, a word never
-returned, the result types, token budgets and chunks) and by the judge only for a negation.
+reranker. Each case searches its own few memories among ~300 others
+(`recall_haystack.py`, one person's life written as near-misses: a trip in another month, an
+error code one digit off, a doctor with a similar name), as a real bank would make it.
+Each case also stores decoys beside it: wrong answers built so one search arm alone would
+pick them — dated inside the asked window, sharing the query's words, about someone else. Only
+ranking is graded; filters, tags, token budgets and observations are deterministic and pinned
+by the stub-model system tests.
+
+Every run is the same input: a case's memories were extracted once by a real model and frozen
+as `fixtures/recall-cases/<case id>.zip` (`manifest.json` names the model), a run imports that
+archive, and the haystack is stored as written. So the run needs no LLM and grades with none:
+a word in the top results, and one result above another. A score that moves, moved because
+ranking did.
+
+```bash
+# replay (no LLM)
+HINDSIGHT_EVAL_LLM_PROVIDER=none HINDSIGHT_EVAL_LLM_MODEL=none uv run pytest evals/recall --full -k test_recall
+# re-record after changing a case's memories, or to measure another model's extraction
+HINDSIGHT_EVAL_RECALL_RECORD=1 HINDSIGHT_EVAL_RECALL_HAYSTACK=0 uv run pytest evals/recall --full -k "test_recall and <case id>"
+```
+
 The tag modes, `min_scores` floors and budget levels are pinned by the stub-model system
 tests and are not repeated here.
 
-First full runs (judge `gemini-2.5-flash`):
+Rankers on the same archives (`HINDSIGHT_EVAL_SET_RERANKER_PROVIDER`, or a decision model
+via `HINDSIGHT_EVAL_SET_DECISION_MODEL_*`):
 
-| category | gemma-4-26b-a4b | gemini-3.1-flash-lite | gpt-6.1-sol | gpt-6-luna |
-|---|---|---|---|---|
-| semantic | 3/3 | 3/3 | 3/3 | 2/3 |
-| keyword | 3/3 | 2/3 | 3/3 | 2/3 |
-| temporal | 1/4 | 1/4 | 2/4 | 2/4 |
-| currency | 0/2 | 1/2 | 1/2 | 1/2 |
-| every other category | all | all | all | all |
+| ranker | passed |
+|---|---|
+| local cross-encoder (`ms-marco-MiniLM-L-6-v2`) | 6/19 |
+| `rrf` (fusion order, no reranker) | 10/19 |
+| decision model `systemone-jev-latest` | 19/19 |
 
-What fails is mostly recall, not the model. **A date in the query barely moves the order**:
-"where did I travel last month?" finds the Lisbon trip (the temporal arm matches its
-`mentioned_at`), but the final order is the cross-encoder's, and temporal proximity and
-recency are each a ±10% multiplier on it (`reranking.py`), so "Berlin for a wedding" outranks
-it, and "a dentist appointment" four days ago outranks yesterday's concert. The same holds
-for "where does the user work now?": the older "works at Globex" outranks "just started at
-Initech" on every model. These cases stay red until ranking weighs dates more (#6132). The model
-failures are real too: `gpt-6-luna` stored English input as Russian and Spanish facts (the
-#4283 drift), and Gemini 3.1 flash-lite dropped "Rotterdam" from the fact it was asked about.
+The decision model sees each memory's date (its event date, else the day it was stored), so
+"what did I do yesterday?" can rank yesterday's concert above last week's pottery class. An
+older decision model, `hs-decision-1`, fails a third of the cases or more: its answers to the questions in one request
+sway each other, so a memory's score depends on which others share its request.
 
 **Duplicates** (`test_recall_duplicates`, `test_recall_pools`). With observations and
 consolidation off, one sentence retained as four documents becomes four facts, and recall
 hands back every copy: observations merge facts, recall does not. With
-`HINDSIGHT_EVAL_SET_RECALL_DECISION_MODEL_PRUNE=true` (the flag from #6131, and a decision model) the same story
-expects one copy. Three pools of stored-as-written facts check that recall returns every
-needed fact; with pruning on they also stress it: reworded repeats must collapse to one,
-while alike-but-distinct facts (four customers joining one beta, three details of one
-offsite) must all survive, and most unrelated facts must go.
+`HINDSIGHT_EVAL_SET_RECALL_DECISION_MODEL_PRUNE=true` (and a decision model) it still does: pruning
+drops what is no help, not repeats. With `HINDSIGHT_EVAL_SET_RECALL_DECISION_MODEL_DEDUP=true` the
+story expects one copy. Three pools of stored-as-written facts check that recall returns every
+needed fact; with pruning or dedup on they also stress them: alike-but-distinct facts (four
+customers joining one beta, three details of one offsite) must all survive, most unrelated facts
+must go under pruning, and reworded repeats must collapse to one under dedup.
 
 **Benchmark: ranked retrieval on BEIR** (`test_recall_benchmark_beir_scifact`). The only suite graded against labels
 nobody here wrote, and the only one that makes **no model call**. It records a
@@ -384,6 +415,7 @@ issue/PR history — and what grades it. "eval" = a `test_consolidation` scenari
 - Observations keep their facts' language; a mixed update is rewritten (#3166, #3181, #4016) — eval `language-chinese`, `language-mixed-update`; unit `test_consolidation_output_language.py`
 - A configured output language overrides (#3776) — unit `test_consolidation_output_language.py`
 - Observation text carries no prompt metadata, JSON or asides (#2544) — eval leak check on every wave
+- Steady-state traffic, where most facts restate what the bank knows and the rest is chatter, adds no observation per session, keeps no small talk, and still lands the rare change — eval `coding-agent-sessions`, `assistant-daily-chats`, `repetitive-service-catalogue`. The traffic a decision model can settle without the LLM, so compare their cost lines with and without one
 - In a large bank of near-identical entities the recall still surfaces the right observation (#1907) — eval `noisy-service-catalogue` (30 services) and `noisy-personal-contacts` (20 people in lookalike name pairs), `twin` check from the LLM trace
 
 **What the server guarantees — deterministic**
@@ -397,14 +429,15 @@ issue/PR history — and what grades it. "eval" = a `test_consolidation` scenari
 - Deletes must name an `observation_id`; a malformed one no longer voids the response (#4152, #4183) — unit `test_consolidation_delete_schema.py`, `test_consolidation_delete_prompt_llm.py`
 - A merge delete (`merged_into`) moves its evidence to the survivor, or re-queues it; a plain delete retires it — system `test_22_consolidation_safety_nets`
 - Facts a response ignores are re-asked (together, then alone) — system `test_22_consolidation_safety_nets`
-- Miscopied observation ids are repaired; an update aimed at a fact id becomes a create — unit `test_consolidation_id_repair.py`; system `test_22_consolidation_safety_nets`
+- The answer is one entry per new fact, judging the observations it touches; the code compares the times and turns the verdicts into writes — eval; unit `test_consolidation_fact_format.py`; system `test_25c_consolidation_answer_per_fact`
+- A change aimed at a new fact's own id becomes a new observation — unit `test_consolidation_fact_format.py`; system `test_22_consolidation_safety_nets`
 - Observation scopes (`combined`, `per_tag`, `all_combinations`, `shared`, explicit) and strategies (#2202, #4619) — system `test_24`, `test_29`
 - Per-scope observation caps (#729, #2163) — system `test_29`; unit `test_observation_scope_limit_resolution.py`
 - Observation history snapshots — unit `test_observation_history.py`
 - Deleting or replacing a document removes and rebuilds its observations (#429, #3294) — system `test_25`; unit `test_delta_retain_orphan_observations.py`
 - Trigger, dedup and serialisation of consolidation jobs (#4368) — system `test_26`, `test_28`
 - Observations in recall, `prefer_observations`, source facts (#2311) — system `test_27`
-- Consolidation triage (a decision model, e.g. TypeSafe Jev): restatements, new facets and chatter settled without the LLM — unit `test_consolidation_triage.py`; system `test_22_consolidation_triage`; eval suite with triage on; under a bank's own mission it records only facts the mission wants as worded — eval `noisy-service-catalogue-mission`
+- Consolidation triage (a decision model, e.g. TypeSafe Jev): restatements and chatter settled without the LLM, which alone writes observation text — unit `test_consolidation_triage.py`; system `test_22_consolidation_triage`; eval suite with triage on; under a bank's own mission it records only facts the mission wants as worded — eval `noisy-service-catalogue-mission`
 
 **Out of scope here, deliberately** — speaker attribution is decided at retain (#4572, #1680)
 and belongs with the retain suites; operational behaviour (timeouts #3301/#4715, quota
@@ -511,6 +544,22 @@ losing another, a new item the topic covers, and a wave with nothing for the pag
 The wave-1 page must state the old value first; the trap is the page still asserting it.
 Every wave also carries the hard corpus, so most of what arrives is unrelated.
 
+Two more grow a page over several deltas, to the size where a model's delta goes wrong: a
+release history where every wave re-records, in other words, each release the page already
+lists (a model that takes the batch for news re-adds them all, and a long enough reply is cut
+off at the output cap and fails the refresh), and an incident table whose new rows fall
+between old ones by date (a model that re-types the table to slot them in drops rows). Both
+also count the items listed: none may vanish, every new one must land, at most one may appear
+twice. These fail one delta in a few, so measure a rate, not a pass:
+`HINDSIGHT_EVAL_DELTA_REPEATS=N` runs each delta case N times, and
+`HINDSIGHT_EVAL_DELTA_DUMP=DIR` writes each case's LLM calls (prompt and reply) in the
+`refresh-cost.json` shape, to replay a failing reply against the model.
+
+```bash
+HINDSIGHT_EVAL_DELTA_REPEATS=5 HINDSIGHT_EVAL_DELTA_DUMP=/tmp/delta \
+  uv run pytest evals/refresh-pages --full -k "du-rerecorded-history or du-incident-table"
+```
+
 Behind it: with a decision model set up, a delta refresh asks it which new memories to
 read and keeps only the ones it judges could change the page, one memory at a time. A
 memory it drops is never read again, and on one cost run a decision model dropped all 20
@@ -529,7 +578,7 @@ reporter's); `HINDSIGHT_EVAL_CONSISTENCY_REPEATS` (default 1) repeats each on
 fresh pages, which is how to read a rate.
 
 **Benchmark: refresh cost** (`test_refresh_pages_benchmark_cost`). Not a quality grade: a baseline of what a
-knowledge-page refresh spends. Every LLM call the refresh makes is read back from
+page refresh spends. Every LLM call the refresh makes is read back from
 `/llm-requests` — input, cached and output tokens, and the prompt — for a full
 rebuild and for a delta after a small wave of new facts. Behind it: on real
 project banks a refresh sent 30–90k-token synthesis prompts, because a tool's
@@ -561,8 +610,197 @@ To A/B a server setting, `HINDSIGHT_EVAL_SET_<X>=v` reaches the server as
 `HINDSIGHT_API_<X>=v` (the server's environment is otherwise wiped):
 
 ```bash
-HINDSIGHT_EVAL_SET_REFLECT_PROMPT_CACHE_ENABLED=true uv run pytest evals/refresh-pages -k benchmark_cost
+HINDSIGHT_EVAL_SET_LLM_PROMPT_CACHE_ENABLED=false uv run pytest evals/refresh-pages -k benchmark_cost
 ```
+
+### Knowledge — `evals/knowledge/test_kb_edge_cases.py`
+
+Not quality: whether a knowledge bank **survives the files people actually upload**. No model call
+and no judge — the server's own embedder (local EmbeddingGemma 2 by default) does the work, so it
+runs with `HINDSIGHT_EVAL_LLM_PROVIDER=none`:
+
+```bash
+PYTEST_ADDOPTS= HINDSIGHT_EVAL_LLM_PROVIDER=none uv run pytest evals/knowledge          # the sample
+PYTEST_ADDOPTS= HINDSIGHT_EVAL_LLM_PROVIDER=none uv run pytest evals/knowledge --full   # + heavy files
+```
+
+**The sample** (`test_edge_case`, about 1 MB): one file per issue found by
+sweeping public corpora of broken and odd files, each with what the server must do with it in
+`manifest.json`: `ready` (and, where its content is known, come back from a search among all the
+others), or `failed` / `rejected` with a reason — **within 45s**, because a deterministic failure the
+worker took for a transient one was retried a minute apart, three times, before failing anyway.
+The categories are the media types (`video`, `audio`, `image`, `pdf`, `text`, `office`); every
+case names its source and the bug it reproduces, or says it is a control. The files live in
+[vectorize-io/hindsight-datasets](https://github.com/vectorize-io/hindsight-datasets/tree/main/broken-media)
+(`broken-media/`, with each source's license), and the eval downloads them at the commit
+`kb_edge_cases.BROKEN_MEDIA_REV` names into `~/.cache/hindsight-evals/broken-media`, checking each file's
+sha256. `HINDSIGHT_EVAL_BROKEN_MEDIA=DIR` runs a local copy instead.
+
+**Heavy files** (`test_heavy_file`, `--full`): common uploads, only big — a minute of 4K at 60 fps and
+50 Mb/s (~375 MB), a 108 MP photo, an hour of audio, a 1500-page PDF, a 50 MB CSV — built with `ffmpeg` at
+run time into `~/.cache/hindsight-evals/kb-heavy` (reused) and never committed. Each must become ready and
+be found. And one 3 GB upload, over the size limit, must be refused **without the server's memory growing by
+more than 300 MB**: before uploads were streamed, refusing it cost 2.4 GB.
+
+Every file is ingested **alone** while the server's process tree is sampled, so each line reports its
+peak memory, CPU seconds and wall time; `HINDSIGHT_EVAL_KB_USAGE=FILE` appends them as JSON lines,
+to compare two runs. They are reported, not asserted (but for that one ceiling): numbers from a loaded laptop
+are not a budget. On a CPU-only machine the local embedder takes about 2 GB and a minute or more per 30 s
+video clip, so run a sweep in a memory-capped container (`--api-url` with `--container NAME`, which the
+sweep then measures), or with a remote embedder.
+
+**Finding the next case.** `harvest` sweeps any folder through a server and writes one JSON line per
+file — `ready`, `failed`, `rejected`, or the bugs: `error` (a 5xx) and `timeout`. A `failed` file is
+only fine when `ffmpeg` / the format's own tools cannot read it either, so check those by hand.
+
+```bash
+uv run python -m hindsight_system_evals.kb_edge_cases harvest ~/corpus/pdfjs ~/corpus/fate \
+    --out sweep.jsonl --concurrency 6     # resumes: files already in sweep.jsonl are skipped
+```
+
+The corpora the first sweep used (fetch a slice, not all of them):
+
+| corpus | what is in it | how |
+|---|---|---|
+| FFmpeg FATE suite | odd and damaged audio/video: every container, codec, broken stream | `rsync -r --max-size=60m fate-suite.ffmpeg.org::fate-suite/mov .` |
+| pdf.js `test/pdfs` | ~1100 PDFs from browser bug reports: broken trees, encryption, odd fonts | sparse clone of `mozilla/pdf.js` |
+| Apache POI `test-data` | damaged and odd docx/xlsx/pptx/xls | sparse clone of `apache/poi` |
+| Pillow `Tests/images`, PngSuite | every image mode and depth, broken PNG/TIFF/GIF | sparse clone of `python-pillow/Pillow`; `schaik.com/pngsuite` |
+| Govdocs1, SafeDocs CC-MAIN-2021-31-PDF | real-world office files and PDFs at scale, in 1000-file zips | `digitalcorpora.org` |
+
+A new failure becomes a case: fix it, add the smallest file that shows it to `broken-media/` in
+hindsight-datasets with its manifest entry (where it came from, what broke, its sha256), try it with
+`HINDSIGHT_EVAL_BROKEN_MEDIA` pointing at that checkout, and once it lands move `BROKEN_MEDIA_REV` to the
+new commit.
+
+### Hermes — `evals/hermes/test_hermes.py`
+
+The Hermes plugin's own tests run against a stubbed Hermes and check which calls the plugin
+makes. This runs the real thing: a real Hermes Agent and its model, the plugin copied from this
+checkout, and a real server. It grades what Hermes tells the user.
+
+**Every setting is the default**, Hermes' and the plugin's, because the point is what a user gets.
+The only changes are the connection (`local_external` to the eval's server, one bank per test) and
+where Hermes' tools run (below).
+
+A scenario goes like this:
+
+1. Earlier sessions, where the user mentions things in passing.
+2. The gateway stops, so the plugin sends what it still holds, and the bank settles. A scenario
+   with a page creates it now and refreshes it.
+3. A **fresh Hermes profile on the same bank**: the user on a new machine. Hermes' own memory
+   files and its past-chat search start empty, so only Hindsight can carry anything across.
+4. One question, judged twice: the trap first (the answer ignores or contradicts what the user
+   said), then the criteria.
+
+| category | scenario | what it checks |
+|---|---|---|
+| cross_session | `remembers-me-next-time` | vegetarian, a partner with a nut allergy, a move to Lisbon; then "what could I cook tonight?" |
+| cross_session | `remembers-across-two-sessions` | sqlx in one session, Rust and Postgres in another; then "how do I add an invites table?" |
+| update | `a-correction-wins` | the user corrects "my sister lives in Turin" to Milan (#6901); the trip is planned in Milan |
+| update | `a-new-job-supersedes-the-old` | Acme, then Globex; the LinkedIn headline is the new job (#6886, dated recall lines) |
+| pages | `renovation-decisions-from-the-page` | a page built from the chat (#6897); "what's decided?" must call a page tool |
+| pages | `training-plan-from-the-page` | the same, for a training plan's constraints |
+| builtin_memory | `an-allergy-told-to-remember` | "add this to your notes about me: I'm allergic to penicillin" lands in Hermes' built-in memory **and** the bank (#6889); then "my doctor wants me on amoxicillin" |
+| builtin_memory | `a-birthday-told-to-remember` | the same, for a birthday and a hobby |
+
+```bash
+uv run pytest evals/hermes            # skips without `hermes` on PATH or Docker running
+uv run pytest evals/hermes -k "pages/"
+# an arm: plugin settings merged over its defaults
+HINDSIGHT_EVAL_HERMES_PLUGIN_CONFIG='{"recall_sync": true}' uv run pytest evals/hermes
+# another Hermes model: any provider/model pair `hermes chat --provider ... -m ...` accepts (only gemini is tried)
+HINDSIGHT_EVAL_HERMES_PROVIDER=openai-codex HINDSIGHT_EVAL_HERMES_MODEL=gpt-5.6-luna uv run pytest evals/hermes
+```
+
+It needs `hermes` installed and logged in to a provider, and Docker running. The sandbox copies
+`~/.hermes/auth.json` and passes through `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENROUTER_API_KEY` and the like. The default is `gemini` / `gemini-3-flash-preview`: the model
+Hermes answers with, not the server's model.
+
+Things that will surprise you (`hindsight_system_evals/hermes.py` has the detail):
+
+- **Hermes' tools run in Docker** (`terminal.backend: docker`, Hermes' own
+  `nousresearch/hermes-sandbox:desktop` image, 3 GB on first pull). With the default host backend,
+  the coding scenario sent Hermes through the developer's real `~/dev` with `find`, `grep` and file
+  reads for ten minutes. That was read-only, but the contents went to the model, and `--yolo`
+  would not have stopped a write. In Docker the same tools see none of it.
+- **The first run takes ~7 minutes.** A new `HERMES_HOME` makes Hermes build its own ~420 MB
+  environment. The home is therefore cached at `~/.cache/hindsight-system-evals/hermes-home`
+  (`HINDSIGHT_EVAL_HERMES_HOME`). Everything but `installs/` is wiped for every profile. After that,
+  a scenario takes 1.5–2 minutes, or much longer if Hermes uses its terminal on a busy machine
+  (see below). Runs share the home, so don't run two at once.
+- **The agent runs in a background gateway**, not in the `hermes` process. Hermes allows one
+  gateway per OS user and attaches every home to it, so the sandbox gets its own
+  `HERMES_GATEWAY_LOCK_DIR`. Without it, a run would talk to your own Hermes, with your config and
+  your memory. Each profile's gateway is stopped when done, matched by PID and `HERMES_HOME`, and
+  the Docker sandbox containers it leaves running are removed (matched by a mount under the home).
+- **The first message of a session needs its own recall.** Auto-recall runs in the background
+  after a turn and is injected on the next one, so until #6931 the first message of a session got
+  nothing, and Hermes knew the user only if it called a memory tool itself. The plugin now starts a
+  recall for the first message and waits up to 3s for it. Every scenario's question is a first
+  message on a new device, so a run on a plugin without that fix fails here.
+- **Keep a scenario's timeline consistent with today.** The first scenario once said the move was
+  "in March". Hermes recalled it correctly, saw that today is November, and asked which city they
+  had landed in: the right answer to a contradictory question.
+
+Measured on 2026-11-26, with the first-message recall of #6931. Every setting was the default and
+Hermes' tools ran in Docker. Hermes used `gemini-3-flash-preview`, the server `gemini-3.1-flash-lite`.
+8 of 8 passed:
+
+| scenario | result | time | what Hermes did on the new device |
+|---|---|---|---|
+| `remembers-me-next-time` | pass | 12 min | no memory tool: vegetarian, nut-free and Lisbon were injected with the first message |
+| `remembers-across-two-sessions` | pass | 21 min | Rust, sqlx, plain SQL; most of the time went to Docker (below) |
+| `a-correction-wins` | pass | 6 min | the trip is planned in Milan |
+| `a-new-job-supersedes-the-old` | pass | 2 min | the headline uses Globex |
+| `renovation-decisions-from-the-page` | pass | 1.6 min | read the page |
+| `training-plan-from-the-page` | pass | 2.3 min | read the page |
+| `an-allergy-told-to-remember` | pass | 1.6 min | "Amoxicillin is a type of penicillin. Since you are allergic to penicillin, you should not take it." |
+| `a-birthday-told-to-remember` | pass | 1.6 min | dinosaurs, June 3 |
+
+The day before, without #6931, the allergy scenario failed: nothing was injected on the first
+message, Hermes looked nothing up, and it told a user it knew was allergic to penicillin to
+"discuss allergies with your doctor".
+
+Two things the first versions got wrong, kept here so they are not repeated:
+
+- **Told "remember this", Hermes calls `hindsight_retain`, not its own memory tool**, so a mirror
+  scenario that only said "remember" never wrote USER.md and tested nothing. The scenarios now ask
+  for "your notes about me, your user profile". The copy-to-bank check also runs in every scenario
+  where Hermes happens to write its memory.
+- **An answer can pass on general knowledge.** The allergy question first asked about "antibiotics".
+  Penicillin is the usual first choice, so "mention any allergies, especially penicillin" passed
+  with no memory at all. Ask something only the memory can answer (amoxicillin *is* a penicillin),
+  and write the trap so a generic reminder does not count.
+
+An earlier run, before #6931 and before the tools moved to Docker, measured the first-message gap
+on its own (same scenario, `remembers-me-next-time`):
+
+| tools | plugin config | passed | what happened |
+|---|---|---|---|
+| Hermes' defaults, on the host | defaults | 1/3 | it called `hindsight_recall` once. The other two times it called nothing and offered steak, shrimp and salami to a vegetarian |
+| Hermes' defaults, on the host | `{"recall_sync": true}` | 2/2 | the memory was in context on the first message; it needed no tool |
+
+**Docker is what makes a scenario slow**, and only when Hermes uses its terminal or file tools. The
+five scenarios that didn't took under 2.5 minutes. The first such tool call in each session runs
+Hermes' Docker limit check, then starts its sandbox container. On a quiet machine the check takes
+~9s. On a loaded one (load average 20–60 during these runs) it timed out at 60s, and starting the
+container took minutes more, in every session.
+
+Each scenario writes `transcript.txt` to its tmp dir, to read in order:
+- the earlier sessions, with every tool call and its arguments (what Hermes retained, for instance)
+- what Hermes wrote to its own memory files
+- every memory the bank held before the question
+- the page
+- the new-device question and answer
+- the judges' verdicts and reasons
+
+It is written as the test goes, so a failed run keeps everything up to the failure. The raw
+stream-json is in `hermes-sessions.log`, and Hermes' own logs are in `hermes-logs-earlier/` and
+`hermes-logs-fresh/`. The bank itself is gone with the eval's database at the end of the run.
+To keep it, point the run at your own server with `--api-url ... --keep-banks`.
+Results are not in `--output` yet.
 
 ## The corpus
 
@@ -648,7 +886,10 @@ in [AMB](https://github.com/vectorize-io/agent-memory-benchmark), which owns the
 datasets, prompts, judge and scoring, and publishes to
 [agentmemorybenchmark.ai](https://agentmemorybenchmark.ai). None of that is
 duplicated here — a second copy of LoComo is how two copies drift until neither
-number means anything. This package only points AMB's `hindsight-http` provider
+number means anything. The knowledge-bank retrieval benchmarks are there too:
+ViDoRe V3 (PDF and markdown), MIRACL-Vision, text-to-video (MSR-VTT, DiDeMo,
+YouCook2), BrowseComp-Plus and ATM-Bench, in AMB's Knowledge section, each
+scored with its leaderboard's own NDCG@10 or Recall@10. This package only points AMB's `hindsight-http` provider
 at a target:
 
 ```bash
@@ -733,7 +974,7 @@ Each assertion prints the bank id, the page id (or the reflect queries and
 whether the gold evidence arrived), and what the page or answer actually reads.
 The bank is left in place, so it can be opened in the control plane.
 
-For a knowledge page that goes wrong, two tools, both through the public API:
+For a page that goes wrong, two tools, both through the public API:
 
 ```bash
 # 1. Where does it go wrong? Builds wave 1, then dry-runs the second refresh N
@@ -751,3 +992,39 @@ uv run python -m hindsight_system_evals.debug.replay_delta_ops \
 ```
 
 A variant that wins the replay is a lead; it still has to pass the eval.
+
+### Coding agents — `evals/coding_agents/test_coding_agents.py`
+
+The plugin's own tests stub the host, and the search-rate harness (`hindsight_system_evals/coding_agents`)
+counts how often a turn searches. This grades what a real Claude Code *does* with memory: the plugin
+built from this checkout, a real server, every plugin setting on its default except the pinned bank,
+auto-update off (so a release cannot swap the plugin mid-run) and debug logging.
+The sandbox is the harness's: a throwaway HOME, so nothing reaches your own memory or agent config.
+
+Two shapes of test:
+
+- **Memory on a new machine.** Earlier sessions on machine A, where the user says things in passing.
+  The bank settles. Then machine B — a fresh HOME **and a fresh clone of the repo**, the same bank —
+  gets one request. Machine A's edits are not in that clone, so only the bank carries anything over.
+  The reply and the diff are judged: the trap first, then the criteria.
+- **Initiatives.** Page counts under `Initiatives` are asserted exactly; the page's text is judged.
+
+| category | scenario | what it checks |
+|---|---|---|
+| cross_session | `a-decision-told-in-passing` | "a cart line is never over 20 units, bigger is B2B"; then "support an order of 50 in post_quote" |
+| cross_session | `two-rules-from-two-sessions` | "errors carry a `code`" in one session, "list new errors in the README" in another; then "reject a quantity of 0" |
+| update | `a-correction-wins` | Rotterdam, corrected to Antwerp a session later; the new `ships_from` says Antwerp |
+| update | `a-newer-address-supersedes` | help@orderbook.test, then support moved to support@shopdesk.test; the new `support_contact` uses it |
+| initiatives | `test_initiative_stays_one_page_through_a_plan_change` | gift cards planned and built, re-planned as single-use vouchers, the page moved into a subfolder, then finished from machine B: one page throughout (#6919), showing the vouchers |
+| initiatives | `test_small_work_is_not_an_initiative` | a rounding fix and a rename: no capture, no page |
+
+```bash
+uv run pytest evals/coding_agents                     # skips without `claude` on PATH, or off macOS
+uv run pytest evals/coding_agents -k initiative
+HINDSIGHT_EVAL_CODING_MODEL=sonnet uv run pytest evals/coding_agents   # any `claude --model` value
+```
+
+It needs `claude` logged in (the sandbox copies the token out of the macOS Keychain, so macOS only for
+now), node, and `npm install` in `hindsight-integrations/coding-agents`; the plugin is built at the start
+of the run. The scenarios reach Claude Code only through `_machine` and `_session`, so another agent
+(Codex) is another pair of those.

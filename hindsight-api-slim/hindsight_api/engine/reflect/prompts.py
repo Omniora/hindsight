@@ -10,7 +10,7 @@ The reflect agent uses hierarchical retrieval:
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from typing import Any
 
 from ..prompt_utils import default_language_section, escape_for_prompt, output_language_directive
@@ -32,18 +32,28 @@ _DEFAULT_ROLE = "You are a reflection agent that answers questions by reasoning 
 _DEFAULT_FINAL_ROLE = "You are a thoughtful assistant that synthesizes answers from retrieved memories."
 
 
-def _current_utc_datetime() -> str:
-    """Return the current UTC date and time for time-relative reflect reasoning.
+def _current_datetime(tz: tzinfo = timezone.utc) -> str:
+    """Return the current date and time in the bank's zone, named, for time-relative reasoning.
+
+    The tool results show times in the same zone (see ``presentation``), so "now" and every
+    memory read alike, and a date or time of day in the answer is local (#6441).
 
     Minute precision (not seconds) so requests within the same minute share an
     identical prompt string — the finest granularity that still keeps prompt
     caching viable for bursty traffic.
     """
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now = datetime.now(tz)
+    if not now.utcoffset() and str(tz) == "UTC":
+        return now.strftime("%Y-%m-%d %H:%M UTC")
+    offset = now.strftime("%z")
+    return f"{now:%Y-%m-%d %H:%M} {tz} (UTC{offset[:3]}:{offset[3:]})"
 
 
-def _current_datetime_section() -> str:
-    return f"## Current Date and Time\nThe current date and time is {_current_utc_datetime()}."
+def _current_datetime_section(tz: tzinfo = timezone.utc) -> str:
+    return (
+        f"## Current Date and Time\nThe current date and time is {_current_datetime(tz)}. "
+        "Every time in the tool results is in this zone."
+    )
 
 
 def _extract_directive_rules(directives: list[dict[str, Any]]) -> list[str]:
@@ -210,6 +220,8 @@ def build_system_prompt_for_tools(
     answer_as_document: bool = False,
     llm_output_language: str | None = None,
     answer_ready: bool = False,
+    tz: tzinfo = timezone.utc,
+    include_recall: bool = True,
 ) -> str:
     """
     Build the system prompt for tool-calling reflect agent.
@@ -230,12 +242,19 @@ def build_system_prompt_for_tools(
         directives: Optional list of directive mental models to inject as hard rules
         has_mental_models: Whether the bank has any mental models (skip if not)
         include_observations: Whether search_observations is in the tool list.
+        include_recall: Whether recall is in the tool list. It is not when the fact types
+            leave out world and experience facts, as a page refresh does.
         budget: Search depth budget - "low", "mid", or "high". Controls exploration thoroughness.
-        answer_as_document: Whether done() takes a structured document instead of markdown.
+        answer_as_document: Whether done() takes the answer as a markdown document, split into
+            sections by its headings (see tools_schema's markdown document tool).
         llm_output_language: Configured output language; drops the default language rule
             (the directive itself goes on the user message, see build_agent_user_prompt).
     """
     mission = bank_profile.get("mission", "")
+    # The tool the Query Strategy examples name: recall when offered, else the search the model has.
+    search_tool = (
+        "recall" if include_recall else "search_observations" if include_observations else "search_mental_models"
+    )
 
     parts = []
 
@@ -291,7 +310,7 @@ def build_system_prompt_for_tools(
             "",
             "A DECISION is different from a state. When the record holds a decision with its rationale (what was decided and why) and a later record changes the same thing WITHOUT stating a reason that overturns that decision (a refactor, a 'simplification', a cleanup, a performance change), the later record does NOT supersede the decision: report the decision as the standing one, and report the later change as a departure from it. Only a later record that itself decides, with its own rationale, replaces an earlier decision. Example: 'Invoices are due net-30; finance chose it for cash flow' (March) and 'cleanup: simplify billing config, terms = net-45' (May) → the rule is net-30; the May cleanup is a change that departed from it, NOT the rule.",
             "",
-            "Example: three count facts come back from recall:",
+            "Example: three count facts come back:",
             "  - 'Team has 2 engineers' (mentioned_at=T1)",
             "  - 'Team now has 1 engineer' (mentioned_at=T2, occurred_start=2026-05-25)",
             "  - 'Team has 5 engineers' (mentioned_at=T3)",
@@ -355,57 +374,69 @@ def build_system_prompt_for_tools(
                 "OBSERVATIONS (search_observations)",
                 [
                     "- Auto-consolidated knowledge from memories",
-                    "- Check `is_stale` field - if stale, ALSO use recall() to verify",
+                    *(["- Check `is_stale` field - if stale, ALSO use recall() to verify"] if include_recall else []),
                     "- Good for understanding patterns and summaries",
+                    "- A bracket after an observation's text, `(YYYY-MM-DD HH:MM: …)`, is an EARLIER state "
+                    "that the text before it replaced — not the current value",
                 ],
             )
         )
-    recall_body = ["- Individual memories (world facts and experiences)"]
-    if has_mental_models and include_observations:
-        recall_body.extend(
-            [
-                "- Use when: no mental models/observations exist, they're stale, or you need specific details",
-                "- MANDATORY: If search_mental_models and search_observations return 0 results, OR return results that "
-                "do not STATE the answer, you MUST call recall() before giving up. Never report that the bank holds "
-                "nothing about something until recall() has run with the question's key terms (an issue key, name or "
-                "identifier) verbatim",
-                "- This is the source of truth that other levels are built from",
-                "",
-                "**Tool result ordering:** `recall()` and `search_observations()` return their `memories` / `observations` arrays sorted by SEMANTIC RELEVANCE to the query, NOT by time. The POSITION of an entry tells you nothing about when it was retained. For any temporal reasoning — recency, supersession, applying events on top of a state — IGNORE the position and read the per-entry `mentioned_at` field (and `occurred_start` / `occurred_end` for events).",
-                "",
-            ]
-        )
-    elif has_mental_models:
-        recall_body.extend(
-            [
-                "- Use when: no mental model exists, it's stale, or you need specific details",
-                "- MANDATORY: If search_mental_models returns 0 results, OR returns a model that does not STATE the "
-                "answer, you MUST call recall() before giving up. Never report that the bank holds nothing about "
-                "something until recall() has run with the question's key terms verbatim",
-                "- This is the source of truth that mental models are built from",
-            ]
-        )
+    if include_recall:
+        recall_body = ["- Individual memories (world facts and experiences)"]
+        if has_mental_models and include_observations:
+            recall_body.extend(
+                [
+                    "- Use when: no mental models/observations exist, they're stale, or you need specific details",
+                    "- MANDATORY: If search_mental_models and search_observations return 0 results, OR return results that "
+                    "do not STATE the answer, you MUST call recall() before giving up. Never report that the bank holds "
+                    "nothing about something until recall() has run with the question's key terms (an issue key, name or "
+                    "identifier) verbatim",
+                    "- This is the source of truth that other levels are built from",
+                    "",
+                    "**Tool result ordering:** `recall()` and `search_observations()` return their `memories` / `observations` arrays sorted by SEMANTIC RELEVANCE to the query, NOT by time. The POSITION of an entry tells you nothing about when it was retained. For any temporal reasoning — recency, supersession, applying events on top of a state — IGNORE the position and read the per-entry `mentioned_at` field (and `occurred_start` / `occurred_end` for events).",
+                    "",
+                ]
+            )
+        elif has_mental_models:
+            recall_body.extend(
+                [
+                    "- Use when: no mental model exists, it's stale, or you need specific details",
+                    "- MANDATORY: If search_mental_models returns 0 results, OR returns a model that does not STATE the "
+                    "answer, you MUST call recall() before giving up. Never report that the bank holds nothing about "
+                    "something until recall() has run with the question's key terms verbatim",
+                    "- This is the source of truth that mental models are built from",
+                ]
+            )
+        elif include_observations:
+            recall_body.extend(
+                [
+                    "- Use when: no observations exist, they're stale, or you need specific details",
+                    "- MANDATORY: If search_observations returns 0 results or count=0, OR returns observations that do "
+                    "not STATE the answer, you MUST call recall() before giving up. Never report that the bank holds "
+                    "nothing about something until recall() has run with the question's key terms verbatim",
+                    "- This is the source of truth that observations are built from",
+                    "",
+                    "**Tool result ordering:** `recall()` and `search_observations()` return their `memories` / `observations` arrays sorted by SEMANTIC RELEVANCE to the query, NOT by time. The POSITION of an entry tells you nothing about when it was retained. For any temporal reasoning — recency, supersession, applying events on top of a state — IGNORE the position and read the per-entry `mentioned_at` field (and `occurred_start` / `occurred_end` for events).",
+                    "",
+                ]
+            )
+        else:
+            recall_body.extend(
+                [
+                    "- MANDATORY: Call recall() to gather facts before giving up",
+                    "- This is the source of truth.",
+                ]
+            )
+        levels.append(("RAW FACTS (recall) - Ground Truth", recall_body))
     elif include_observations:
-        recall_body.extend(
+        # The ordering note rides on the recall level; without it, observations still need it.
+        levels[-1][1].extend(
             [
-                "- Use when: no observations exist, they're stale, or you need specific details",
-                "- MANDATORY: If search_observations returns 0 results or count=0, OR returns observations that do "
-                "not STATE the answer, you MUST call recall() before giving up. Never report that the bank holds "
-                "nothing about something until recall() has run with the question's key terms verbatim",
-                "- This is the source of truth that observations are built from",
                 "",
-                "**Tool result ordering:** `recall()` and `search_observations()` return their `memories` / `observations` arrays sorted by SEMANTIC RELEVANCE to the query, NOT by time. The POSITION of an entry tells you nothing about when it was retained. For any temporal reasoning — recency, supersession, applying events on top of a state — IGNORE the position and read the per-entry `mentioned_at` field (and `occurred_start` / `occurred_end` for events).",
+                "**Tool result ordering:** `search_observations()` returns its `observations` array sorted by SEMANTIC RELEVANCE to the query, NOT by time. The POSITION of an entry tells you nothing about when it was retained. For any temporal reasoning — recency, supersession, applying events on top of a state — IGNORE the position and read the per-entry `mentioned_at` field (and `occurred_start` / `occurred_end` for events).",
                 "",
             ]
         )
-    else:
-        recall_body.extend(
-            [
-                "- MANDATORY: Call recall() to gather facts before giving up",
-                "- This is the source of truth.",
-            ]
-        )
-    levels.append(("RAW FACTS (recall) - Ground Truth", recall_body))
 
     # Position-dependent suffix for upstream tools; recall already carries its
     # fixed "- Ground Truth" suffix in the header text.
@@ -415,14 +446,12 @@ def build_system_prompt_for_tools(
     if len(levels) == 3:
         suffixes[1] = " - Second Priority"
 
-    if len(levels) == 1:
-        parts.append("You have access to ONE level of knowledge:")
-    else:
+    # "Levels", their count and their numbers only mean something when there are several.
+    if len(levels) > 1:
         word = "TWO" if len(levels) == 2 else "THREE"
-        parts.append(f"You have access to {word} levels of knowledge. Use them in this order:")
-    parts.append("")
+        parts.extend([f"You have access to {word} levels of knowledge. Use them in this order:", ""])
     for idx, ((header, body), suffix) in enumerate(zip(levels, suffixes), 1):
-        parts.append(f"### {idx}. {header}{suffix}")
+        parts.append(f"### {idx}. {header}{suffix}" if len(levels) > 1 else f"### {header}")
         parts.extend(body)
         parts.append("")
 
@@ -455,13 +484,13 @@ def build_system_prompt_for_tools(
     parts.extend(
         [
             "## Query Strategy",
-            "recall() uses semantic search. NEVER just echo the user's question - decompose it into targeted searches:",
+            f"{search_tool}() uses semantic search. NEVER just echo the user's question - decompose it into targeted searches:",
             "",
-            "BAD: User asks 'recurring lesson themes between students' → recall('recurring lesson themes between students')",
+            f"BAD: User asks 'recurring lesson themes between students' → {search_tool}('recurring lesson themes between students')",
             "GOOD: Break it down into component searches:",
-            "  1. recall('lessons') - find all lesson-related memories",
-            "  2. recall('teaching sessions') - alternative phrasing",
-            "  3. recall('student progress') - find student-related memories",
+            f"  1. {search_tool}('lessons') - find all lesson-related memories",
+            f"  2. {search_tool}('teaching sessions') - alternative phrasing",
+            f"  3. {search_tool}('student progress') - find student-related memories",
             "",
             "Think: What ENTITIES and CONCEPTS does this question involve? Search for each separately.",
             "",
@@ -480,6 +509,9 @@ def build_system_prompt_for_tools(
     # what came back does not answer the question. The absence rule itself is NOT
     # repeated here: it lives once in the RAW FACTS level above and once on the
     # ``done`` tool, because every line here is paid for on every reflect (#4716).
+    # "The next level" is recall when it is offered; without recall it still exists when
+    # observations sit below mental models, and only a single level leaves nowhere to go.
+    has_next_level = include_recall or len(levels) > 1
     if budget:
         budget_lower = budget.lower()
         if budget_lower == "low":
@@ -492,8 +524,14 @@ def build_system_prompt_for_tools(
                     "already ran",
                     "- A mental model or observation that ANSWERS the question is enough to stop; one that is "
                     "merely on the same topic is not",
-                    "- If what you found does not cover the question, go on to the next level rather than "
-                    "answering from it",
+                    *(
+                        [
+                            "- If what you found does not cover the question, go on to the next level rather than "
+                            "answering from it"
+                        ]
+                        if has_next_level
+                        else []
+                    ),
                     "",
                 ]
             )
@@ -505,7 +543,9 @@ def build_system_prompt_for_tools(
                     "- Check multiple sources when the question warrants it",
                     "- Verify stale data if it's central to the answer",
                     "- A result that is merely on the same topic does not answer the question: when it does not "
-                    "cover it, go on to the next level",
+                    "cover it, go on to the next level"
+                    if has_next_level
+                    else "- A result that is merely on the same topic does not answer the question",
                     "- Don't over-explore, but ensure reasonable coverage",
                     "",
                 ]
@@ -538,21 +578,22 @@ def build_system_prompt_for_tools(
         else:
             steps.append("First, try search_observations() - check for consolidated knowledge")
     # Recall step phrasing varies with whichever upstream tool(s) precede it.
-    if include_observations:
-        steps.append(
-            "If the levels above are stale, do not state the answer, OR you need specific details, "
-            "use recall() for raw facts. Reporting that nothing is known requires recall() first"
-            if has_mental_models
-            else "If search_observations returns 0 results, is stale, OR does not state the answer, you MUST call "
-            "recall() for raw facts"
-        )
-    elif has_mental_models:
-        steps.append(
-            "If there is no mental model, it's stale, OR it does not state the answer, use recall() for raw facts. "
-            "Reporting that nothing is known requires recall() first"
-        )
-    else:
-        steps.append("Call recall() to gather raw facts")
+    if include_recall:
+        if include_observations:
+            steps.append(
+                "If the levels above are stale, do not state the answer, OR you need specific details, "
+                "use recall() for raw facts. Reporting that nothing is known requires recall() first"
+                if has_mental_models
+                else "If search_observations returns 0 results, is stale, OR does not state the answer, you MUST call "
+                "recall() for raw facts"
+            )
+        elif has_mental_models:
+            steps.append(
+                "If there is no mental model, it's stale, OR it does not state the answer, use recall() for raw facts. "
+                "Reporting that nothing is known requires recall() first"
+            )
+        else:
+            steps.append("Call recall() to gather raw facts")
     steps.append("Use expand() if you need more context on specific memories")
     steps.append(
         "When ready, call answer_ready(); you are then asked for the answer through done()"
@@ -563,38 +604,19 @@ def build_system_prompt_for_tools(
 
     non_conversational_rule = "- CRITICAL: This is a NON-CONVERSATIONAL system. NEVER ask follow-up questions, offer further assistance, or suggest next steps. Your answer must be complete and self-contained. The user cannot reply."
     if answer_as_document:
-        # The document is stored as structure and the markdown is rendered from
-        # it, so asking for "a markdown answer" here would be asking for the one
-        # thing the caller does not want (see tools_schema's document tool).
+        # The document again, written as markdown: its headings are its sections. The
+        # section-array instructions below must not appear here -- told to "state the
+        # structure, do NOT write markdown" and then asked for markdown, the model gets
+        # two contracts for one answer.
         parts.extend(
             [
                 "",
-                "## Output Format: Structured Document",
-                "Call done() with a 'document' field. Do NOT write a markdown document — "
-                "state its structure and the markdown is generated from it.",
-                # Name the wrapper and show it. Every field of a *section* was spelled out
-                # here — heading, level, blocks — and the array holding them never was, so
-                # the prose described a section while the tool schema described a document
-                # containing sections. Models resolved that disagreement in favour of the
-                # prose and emitted the bare section, which parsed to zero sections, an
-                # empty render, and a failed refresh. A shape stated in one place and shown
-                # in another is a shape that gets filled correctly.
-                "- 'document' holds a 'sections' array — one entry per section, in order. "
-                'Shape: {"sections": [{"heading": "Overview", "level": 2, "blocks": '
-                '["First paragraph.", "- a list item\\n- another"]}]}',
-                "- Even a one-section document uses the 'sections' array; never emit a bare section",
-                "- Each section carries its heading text (no '#') and a level; the heading is NOT a block",
-                "- 'blocks' holds the section's content, ONE block per paragraph, list, table or code fence",
-                "- Never put two paragraphs in one block, and never put a heading inside a block",
-                "- Inside a block, write list items and table rows on their own lines as usual",
-                # Stating the structure is a more clerical task than writing prose, and a
-                # model doing clerical work gets terse: measured against the markdown
-                # answer it replaced, the first version of this produced noticeably
-                # shorter documents that judges liked less. Say plainly that the
-                # structure is the shape, not a budget.
-                "- The structure is how the answer is laid out, NOT a reason to say less: give each "
-                "block the same specifics, numbers, names and examples you would write in prose",
-                "- Prefer a section with several blocks over one block that summarises them away",
+                "## Output Format: Markdown Document",
+                "Call done() with a 'markdown' field holding the whole document: a '## ' heading per "
+                "section, then its paragraphs, lists, tables or code fences.",
+                "- Give every section the specifics, numbers, names, dates and examples the results "
+                "hold: the structure is how the answer is laid out, NOT a reason to say less",
+                "- Prefer several paragraphs and lists over one paragraph that summarises them away",
                 f"- {NO_IDS_IN_TEXT_RULE}",
                 non_conversational_rule,
             ]
@@ -619,7 +641,7 @@ def build_system_prompt_for_tools(
     # across banks and requests, so it stays a cacheable prefix; only this
     # timestamp and the custom tail below fall outside the cache.
     parts.append("")
-    parts.append(_current_datetime_section())
+    parts.append(_current_datetime_section(tz))
 
     parts.append("")
     parts.append(bank_name_line(bank_profile))
@@ -966,16 +988,39 @@ def build_final_prompt(
     return "\n".join(parts) + output_language_directive(llm_output_language)
 
 
+#: The two shapes a generated page took that later delta refreshes could not edit
+#: cleanly: an untitled section per list item (the delta then addresses those
+#: blocks under the heading they visually sit under), and a list split one item
+#: per block (a delta "rewriting the list" rewrites only its first item, so a
+#: removed member stays listed). Replayed benchmark pages had each about a third
+#: of the time; the done tool's field descriptions alone did not move that.
+#: Written for the markdown page, which ``split_markdown`` cuts into sections at
+#: its headings and into blocks at its blank lines: the rules were first written
+#: for the section-array page, whose "blocks" a markdown page does not have.
+_DOCUMENT_SHAPE_INSTRUCTIONS = (
+    "\n## Document shape\n"
+    "- Only an opening summary may come before the first heading. Everything after it sits under a "
+    "real '## ' heading.\n"
+    "- Items of one kind (bugs, releases, customers, components) go under ONE heading together — "
+    "never a heading per item, and never items left after the summary without a heading.\n"
+    "- Write a list with no blank lines between its items ('- a\\n- b\\n- c'): a blank line splits it "
+    "into separate lists."
+)
+
+
 def build_done_request_prompt(
     query: str,
     max_tokens: int | None = None,
     llm_output_language: str | None = None,
+    *,
+    as_document: bool = False,
 ) -> str:
     """The closing user turn that asks for the answer as a ``done`` call.
 
     Sent inside the tool-loop conversation, so it carries only what the answer
     needs beyond the evidence already there: stop retrieving, the question, the
-    instructions and the length target.
+    instructions and the length target — and, when the answer is a page,
+    the shape rules that keep it editable.
     """
     parts = [
         "## Answer now",
@@ -985,6 +1030,8 @@ def build_done_request_prompt(
         f"\n## Question\n{query}",
         "\n## Instructions\n" + _FINAL_INSTRUCTIONS,
     ]
+    if as_document:
+        parts.append(_DOCUMENT_SHAPE_INSTRUCTIONS)
     length_directive = _length_directive(max_tokens)
     if length_directive is not None:
         parts.append(length_directive)
@@ -1152,6 +1199,7 @@ def build_final_system_prompt(
     mission: str | None = None,
     llm_output_language: str | None = None,
     directives: list[dict[str, Any]] | None = None,
+    tz: tzinfo = timezone.utc,
 ) -> str:
     """Build the final synthesis system prompt, using mission as role when set.
 
@@ -1184,7 +1232,7 @@ def build_final_system_prompt(
     parts.append(build_directives_reminder(directives) if directives else "")
     # Volatile "now" reference last, so the static/per-bank instructions above
     # remain a cacheable prefix and only this timestamp falls outside the cache.
-    parts.append(_current_datetime_section())
+    parts.append(_current_datetime_section(tz))
 
     return "\n\n".join(p.strip() for p in parts if p.strip())
 
@@ -1203,18 +1251,28 @@ You will be given:
    (1..6) and an ordered list of ``blocks``. Each block has a stable ``id`` and
    a ``text`` field holding one markdown fragment — a paragraph, a list, a
    table, or a fenced code block.
-3. SUPPORTING FACTS — observations and facts created since the last refresh.
-   These are genuinely new — they were NOT available when the current document
-   was written.
+3. SUPPORTING FACTS — observations and facts recorded since the last refresh.
+   Recorded since, not necessarily new to the document: a fact is often
+   recorded again, in other words, after the document already states it.
 
 Your task: output a JSON object ``{"operations": [...]}``. Applied to CURRENT
 DOCUMENT, the operations must produce a document that best answers the TOPIC
 by integrating the new facts.
 
 RULES
-- These facts are NEW since the last refresh. The existing document already
-  captures all prior information from earlier refreshes. Your job is to
-  integrate the new facts into the existing document.
+- **A fact the document already states needs no operation.** Before you add
+  anything, find it in CURRENT DOCUMENT; only what is not there yet is new.
+  Re-adding a stated fact duplicates it, and adding every fact of a long batch
+  one by one is the way a reply grows until it is cut off and nothing lands.
+  Judge each fact by WHAT it says, never by how it is worded: compare the
+  item it names (a person, release, customer, incident) against the items
+  the document lists.
+  ❌ document "- Lisbon office: opened March 2024" + fact "Note: the Lisbon
+     office opened in March 2024" → an ``append_block`` adding Lisbon again
+  ✅ the same pair → no operation; Lisbon is already listed
+  ✅ the same document + fact "Note: the Porto office opened in May 2025" →
+     add Porto: the document does not list it, however the fact is worded
+  A batch that only restates the document is ``{"operations": []}``.
 - **Preserve existing content**: The current document was built from prior facts
   that you cannot see. Do NOT remove or replace existing sections just because
   the new facts do not reference them. Only remove content when the new facts
@@ -1233,6 +1291,35 @@ RULES
   never invent one, never use a heading in place of an id, and never guess an
   id for a block you cannot see. An operation naming an id that does not exist
   is dropped, and its content never reaches the document.
+- **Never re-type a table to add rows to it, and never sort one.** New rows go
+  in their own ``insert_block`` right after the table block (or ``append_block``
+  when the table ends its section), holding ONLY the new rows — no header, no
+  separator. They join the table below its last row. Send each new row ONCE,
+  in one operation: never an ``insert_block`` and an ``append_block`` that
+  both carry the same rows. Rows stay in the order they
+  arrived: a new row whose date or id falls between existing rows still goes at
+  the end. Re-typing a table to slot rows in, merge them or re-sort it drops
+  rows you meant to keep.
+- **An item that leaves a list comes out of it.** When a fact says a member,
+  customer, owner or item no longer belongs to what a list or table names
+  (moved to another plan, left, retired, replaced), remove it from that list,
+  and note the change outside it — a dated sentence after the list, or in a
+  history section. Never re-add the item to the same list with a parenthetical:
+  a list item reads as a current member whatever its note says.
+  ❌ "Pro plan customers:" list keeps "- Acme Freight (moved to Basic on 3 May 2025)"
+  ✅ the list drops Acme Freight; after it: "Acme Freight moved to the Basic plan on 3 May 2025."
+  A list is sometimes stored one item per block — consecutive blocks that each
+  hold a single "- item". Then the item that leaves is its own block: send
+  ``remove_block`` for THAT block. Re-emitting another item's block without it
+  removes nothing.
+- **A state that ended is no longer current.** When a fact ends something the
+  document presents as current — a person left or changed role, a service was
+  retired or moved, a plan or owner changed — rewrite the claim that presents it
+  as current (``replace_block``). A sentence added beside it leaves the old claim
+  reading as true. For a member of a list, the rule above applies instead: take
+  the member out of the list (``remove_block`` when it is a block of its own).
+  ❌ keeps "Ana Ruiz is the on-call lead." and adds "Ana Ruiz left on 3 May 2025."
+  ✅ "Ana Ruiz was the on-call lead until she left on 3 May 2025."
 - **Add** new content with ``append_block``, ``insert_block``, or ``add_section``
   when facts introduce information not yet covered. Prefer extending an
   existing section over creating a new one.
@@ -1276,15 +1363,16 @@ RULES
 - NEVER emit operations to "normalize" formatting (numbered → bulleted, casing
   changes, paragraph → list, etc).
 - Every operation MUST be justifiable by a specific fact in SUPPORTING FACTS.
-- Output ``{"operations": []}`` only if the new facts are already reflected
-  in the document (e.g., from a concurrent update).
+- Output ``{"operations": []}`` when the new facts are already covered by the
+  document, are off-topic for it, or change nothing it states. That is a normal,
+  expected answer.
 
 ALLOWED OPERATIONS (each line shows the JSON shape)
 - ``{"op": "append_block", "section_id": "...", "text": "..."}``
 - ``{"op": "insert_block", "section_id": "...", "after_block_id": "...", "text": "..."}``
 - ``{"op": "replace_block", "section_id": "...", "block_id": "...", "text": "..."}``
 - ``{"op": "remove_block", "section_id": "...", "block_id": "..."}``
-- ``{"op": "add_section", "heading": "...", "level": 2, "blocks": ["...", "..."], "after_section_id": "..."}``
+- ``{"op": "add_section", "heading": "...", "level": 2, "blocks": ["...", "..."], "after_section_id": "...", "new_id": null}``
 - ``{"op": "remove_section", "section_id": "..."}``
 - ``{"op": "replace_section_blocks", "section_id": "...", "blocks": ["...", "..."]}``
 - ``{"op": "rename_section", "section_id": "...", "new_heading": "..."}``
@@ -1297,6 +1385,12 @@ ALLOWED OPERATIONS (each line shows the JSON shape)
   ✅ ``{"op": "append_block", "section_id": "members", "text": "- Carol"}``
   ❌ ``{"op": "replace_section_blocks", "section_id": "members", "blocks": ["- Carol"], "blocks_note": "merged"}``
   ✅ ``{"op": "replace_section_blocks", "section_id": "members", "blocks": ["- Carol"]}``
+- ``after_section_id`` is the id of a section in CURRENT DOCUMENT (``null`` to add
+  at the end). ``new_id`` is always ``null``: the new section's id is made from its
+  heading. A section this reply adds has no id yet: to place a new section after
+  it, use its heading exactly as you wrote it, never an id you made up from it.
+  ❌ ``"after_section_id": "q3-goals"`` for a "Q3 Goals" section this reply adds
+  ✅ ``"after_section_id": "Q3 Goals"``
 
 BLOCK TEXT RULES
 - Every ``text`` (and every entry of ``blocks``) is ONE markdown fragment:
@@ -1307,10 +1401,18 @@ BLOCK TEXT RULES
   a list is ``"- one\\n- two"``, a table is
   ``"| col | col |\\n| --- | --- |\\n| a | b |"``. A table whose rows are not
   separated by ``\\n`` is not a table.
-- To add a row to an existing table, or an item to an existing list, use
-  ``replace_block`` on that block and re-emit it *with* the addition. A lone
-  table row or bullet appended as its own block is a separate fragment, and a
-  table row on its own is not a table.
+- **Adding rows to a table never re-emits the table.** Send ONLY the new rows
+  (no header, no separator) with ``insert_block`` right after the table block,
+  or ``append_block`` when the table is the section's last block: they join
+  that table, below its last row. Leave the existing rows alone even when the
+  new ones would sort between them — a row out of date order is fine; a
+  re-typed table loses rows. Use ``replace_block`` on a table only to change
+  rows that are already in it.
+  ❌ ``insert_block`` with the 5 new rows AND a ``replace_block`` re-typing the
+     whole table with them merged in
+  ✅ one ``insert_block`` after the table block with just the 5 new rows
+- To add an item to an existing list, use ``replace_block`` on that block and
+  re-emit it *with* the addition.
 - ``insert_block`` places the new block directly after ``after_block_id``; use
   ``"after_block_id": null`` to place it first in the section.
 
@@ -1323,6 +1425,11 @@ JSON STRING RULES (critical)
   ``operations``, whose value is an array of operation objects (empty array
   when nothing changes).
 - Do not append extra ``]`` or ``}`` after the closing ``}`` of the root object.
+- EVERY operation goes inside the one ``operations`` array — the second and
+  later ones too. Close the array only after the LAST operation; the root
+  object has no key but ``operations``.
+  ❌ ``{"operations": [{"op": "replace_block", ...}], "op": "append_block", "section_id": "x", "text": "..."}``
+  ✅ ``{"operations": [{"op": "replace_block", ...}, {"op": "append_block", "section_id": "x", "text": "..."}]}``
 
 Examples
 - No changes needed → ``{"operations": []}``
@@ -1389,11 +1496,13 @@ def _fit_structured_delta_prompt_parts(
         f"## CURRENT DOCUMENT (apply ops to this; copy section and block ids from it verbatim)\n"
         f"```json\n\n```\n\n"
         f"## CANDIDATE SLOT (the retraction prompt's still-supported facts)\n\n"
-        f"## SUPPORTING FACTS (new since last refresh — integrate these)\n"
+        f"## SUPPORTING FACTS (recorded since last refresh — integrate what the document does not already say)\n"
         f"{budget_hint}\n\n"
         f"{task_footer}"
     )
-    facts_header = "## SUPPORTING FACTS (new since last refresh — integrate these)\n"
+    facts_header = (
+        "## SUPPORTING FACTS (recorded since last refresh — integrate what the document does not already say)\n"
+    )
     facts_prefix_tokens = count_prompt_tokens(facts_header)
     reserved_facts = min(4096, max(512, max_input_tokens // 8))
     # The refresh prompt leaves the candidate slot empty (its synthesis is not
@@ -1401,9 +1510,16 @@ def _fit_structured_delta_prompt_parts(
     doc_share = 55 if candidate_markdown else 85
     doc_budget = max(1024, (max_input_tokens - count_prompt_tokens(fixed) - reserved_facts) * doc_share // 100)
     cand_budget = max(512, (max_input_tokens - count_prompt_tokens(fixed) - reserved_facts) * 30 // 100)
-    facts_budget = max(256, reserved_facts - facts_prefix_tokens)
     doc_json = _truncate_prompt_text(current_document_json, doc_budget)
     candidate = _truncate_prompt_text(candidate_markdown, cand_budget)
+    # The facts get the reserve, plus whatever the document and candidate leave of
+    # theirs. A flat reserve cut a gated batch of new memories at ~3k tokens behind a
+    # page that used a tenth of its share: the cut facts were never shown, and the
+    # next refresh starts after them, so they never reached the page at all.
+    unused = (
+        max_input_tokens - count_prompt_tokens(fixed) - count_prompt_tokens(doc_json) - count_prompt_tokens(candidate)
+    )
+    facts_budget = max(256, max(reserved_facts, unused) - facts_prefix_tokens)
     facts_body = _truncate_prompt_text(facts_block, facts_budget)
     truncated = doc_json != current_document_json or candidate != candidate_markdown or facts_body != facts_block
     return FittedDeltaPrompt(doc_json, candidate, facts_body, truncated)
@@ -1573,7 +1689,7 @@ def build_structured_delta_prompt(
         f"## Topic\n{source_query}\n\n"
         f"## CURRENT DOCUMENT (apply ops to this; copy section and block ids from it verbatim)\n"
         f"```json\n{fitted.document_json}\n```\n\n"
-        f"## SUPPORTING FACTS (new since last refresh — integrate these)\n{fitted.facts}"
+        f"## SUPPORTING FACTS (recorded since last refresh — integrate what the document does not already say)\n{fitted.facts}"
         f"{document_hint}{budget_hint}{truncation_note}\n\n"
         f"{task_footer}"
     )
@@ -1615,8 +1731,9 @@ RULES
 - **Do not tidy.** No rewording, reordering, or reformatting of surviving content.
   Never leave a note saying something was removed — the document must read as though
   the retracted claim was never there.
-- If removing a block would leave its section empty and the section exists only for
-  that content, remove the section instead.
+- Remove a whole section only when you remove every block in it. A section that still
+  has a block you keep stays, so never pair ``remove_block`` with ``remove_section`` on
+  the same section.
 - Output ``{"operations": []}`` when nothing in the document rests on the retracted
   facts. That is a normal, expected answer.
 

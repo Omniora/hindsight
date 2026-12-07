@@ -5,10 +5,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from hindsight_api import RequestContext
 from hindsight_api.engine.memories.pg import retain as pg_retain
 from hindsight_api.engine.retain import entity_processing, orchestrator
 from hindsight_api.engine.retain.map_label_policy import retain_labels_for_type
 from hindsight_api.engine.retain.types import ExtractedFact, ExtractionResult, RetainContent, TokenUsage, UserEntities
+from hindsight_api.extensions import MemoryReview
 
 MAP_LABELS = ["kind:fact", "topic:job", "icon:laptop"]
 TAGS = ["scope:ROLE_A", "source:chat", *MAP_LABELS]
@@ -108,3 +110,53 @@ async def test_delta_relabel_does_not_restore_document_map_tags():
     # prevent the world-tag UPDATE from applying to newly inserted experiences.
     assert any("fact_type <> 'experience'" in args.args[0] and args.args[3] == new_tags for args in writes)
     assert any("fact_type = 'experience'" in args.args[0] and args.args[3] == new_tags[:2] for args in writes)
+
+
+@pytest.mark.parametrize("drop_all", [False, True])
+async def test_review_cannot_restore_experience_map_labels(monkeypatch, drop_all):
+    """Review can replace tags, but cannot restore AI experience map labels or embed dropped facts."""
+    facts = [
+        ExtractedFact(fact_text="User wrote Java", fact_type="world", tags=list(TAGS), entities=list(ENTITIES)),
+        ExtractedFact(fact_text="AI suggested Java", fact_type="experience", tags=TAGS[:2], entities=list(ENTITIES)),
+    ]
+    monkeypatch.setattr(
+        orchestrator.fact_extraction,
+        "extract_facts_from_contents",
+        AsyncMock(return_value=ExtractionResult(facts, [], TokenUsage())),
+    )
+    validator = SimpleNamespace(
+        filter_retain_facts=AsyncMock(return_value=[MemoryReview(keep=not drop_all, tags=list(TAGS)) for _ in facts])
+    )
+    review = orchestrator.RetainFactFilter(validator, "test", RequestContext())
+
+    def augment(reviewed, _):
+        for fact in reviewed:
+            if fact.fact_type == "experience":
+                assert fact.tags == TAGS[:2]
+                assert fact.entities == ENTITIES[:2]
+        return [fact.fact_text for fact in reviewed]
+
+    monkeypatch.setattr(orchestrator.embedding_processing, "augment_texts_with_dates", augment)
+    embed = AsyncMock(return_value=[[0.1], [0.2]])
+    monkeypatch.setattr(orchestrator.embedding_processing, "generate_embeddings_batch", embed)
+    result = await orchestrator._extract_and_embed(
+        [RetainContent(content="test")],
+        None,
+        None,
+        None,
+        None,
+        None,
+        [],
+        fact_filter=review,
+        document_id="doc-review",
+    )
+    validator.filter_retain_facts.assert_awaited_once()
+    assert validator.filter_retain_facts.await_args.args[0].document_id == "doc-review"
+    if drop_all:
+        assert result.extracted_facts == result.processed_facts == []
+        embed.assert_not_awaited()
+    else:
+        assert len(result.processed_facts) == 2
+        assert result.processed_facts[0].tags == TAGS
+        assert result.processed_facts[1].tags == TAGS[:2]
+        embed.assert_awaited_once()
