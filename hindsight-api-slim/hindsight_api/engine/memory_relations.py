@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 LinkType = Literal["semantic", "temporal", "caused_by", "causes"]
-FactType = Literal["world", "experience"]
+FactType = Literal["world", "experience", "observation"]
 
 
 class MemoryRelationsRequest(BaseModel):
@@ -19,7 +19,7 @@ class MemoryRelationsRequest(BaseModel):
     link_types: list[LinkType] = Field(
         default_factory=lambda: ["semantic", "temporal", "caused_by", "causes"], min_length=1, max_length=4
     )
-    fact_types: list[FactType] = Field(default_factory=lambda: ["world"], min_length=1, max_length=2)
+    fact_types: list[FactType] = Field(default_factory=lambda: ["world"], min_length=1, max_length=3)
     tags: list[str] | None = Field(default=None, max_length=100)
     tags_match: Literal["all_strict", "any_strict"] = "all_strict"
     include_entities: bool = True

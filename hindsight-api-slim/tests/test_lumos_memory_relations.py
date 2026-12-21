@@ -34,6 +34,18 @@ def test_cursor_bound_to_bank_and_filters():
         next_page.model_copy(update={"cursor": bad}).after("bank-a")
 
 
+def test_observation_fact_type_allowed_and_bound_in_cursor():
+    a, b = uuid4(), uuid4()
+    request = MemoryRelationsRequest(memory_ids=[a, b], fact_types=["observation"], limit=1)
+    edge = MemoryRelation(source_id=a, target_id=b, type="semantic", weight=0.8)
+    cursor = request.next_cursor("bank-a", edge)
+    assert request.model_copy(update={"cursor": cursor}).after("bank-a") == (a, b, "semantic")
+    with pytest.raises(ValueError, match="cursor"):
+        request.model_copy(update={"cursor": cursor, "fact_types": ["world"]}).after("bank-a")
+    all_types = MemoryRelationsRequest(memory_ids=[a], fact_types=["world", "experience", "observation"])
+    assert all_types.fact_types == ["world", "experience", "observation"]
+
+
 async def test_relation_reuses_graph_authorization_and_denies_before_store_access():
     validator = SimpleNamespace(validate_bank_read=AsyncMock(return_value=ValidationResult.reject("denied", 403)))
     engine = SimpleNamespace(
