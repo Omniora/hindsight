@@ -65,7 +65,7 @@ from ..config import (
 from .aiohttp_session import LoopLocal, LoopLocalSession, UpstreamHTTPError, per_phase_timeout, raise_for_status
 from .bank_attribution import reranker_bank_attribution_headers
 from .decision_model import DecisionModel
-from .llm_trace import RERANK_SCOPE, trace_model_call
+from .llm_trace import RERANK_SCOPE, add_provider_input_tokens, trace_model_call
 from .local_device import (
     LOCAL_MODEL_BUILD_LOCK,
     align_local_model_weights,
@@ -849,6 +849,23 @@ class CohereCompatibleRerankClient:
         ) as response:
             await raise_for_status(response)
             result = await response.json(content_type=None)
+
+        usage = result.get("usage")
+        billed_tokens: int | None = None
+        if isinstance(usage, dict):
+            raw_tokens = usage.get("total_tokens") or usage.get("input_tokens")
+            if isinstance(raw_tokens, int) and raw_tokens > 0:
+                billed_tokens = raw_tokens
+        if billed_tokens is None:
+            meta = result.get("meta")
+            if isinstance(meta, dict):
+                billed_units = meta.get("billed_units")
+                if isinstance(billed_units, dict):
+                    raw_units = billed_units.get("input_tokens") or billed_units.get("total_tokens")
+                    if isinstance(raw_units, int) and raw_units > 0:
+                        billed_tokens = raw_units
+        if billed_tokens is not None:
+            add_provider_input_tokens(billed_tokens)
 
         scores = [0.0] * len(documents)
         for item in result.get("results", []):
